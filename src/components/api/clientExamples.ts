@@ -72,7 +72,7 @@ export function buildClientExamples(base: string, model: string): Record<ClientE
     `model = "${model}"`,
     '',
     '[model_providers.aiwork]',
-    'name = "AI Work 助手网关"',
+    'name = "QuotaDeck"',
     `base_url = "${baseV1}"`,
     'wire_api = "responses"   # 网关已支持 /v1/responses；如遇兼容问题可改 "chat"',
     'env_key = "AIWORK_API_KEY"',
@@ -94,7 +94,7 @@ export function buildClientExamples(base: string, model: string): Record<ClientE
   const cont = [
     '# Continue（VS Code / JetBrains 插件）直连（~/.continue/config.yaml）',
     'models:',
-    '  - name: AI Work 助手网关',
+    '  - name: QuotaDeck',
     '    provider: openai',
     `    model: ${model}`,
     `    apiBase: ${baseV1}`,

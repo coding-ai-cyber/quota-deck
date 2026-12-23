@@ -75,8 +75,8 @@ export default function Sidebar({
   return (
     <aside className="sticky left-0 z-10 flex h-full w-52 shrink-0 flex-col border-r border-slate-200 bg-white dark:border-zinc-800 dark:bg-zinc-950">
       <div className="border-b border-slate-100 px-4 py-3.5 dark:border-zinc-800">
-        <div className="truncate text-sm font-semibold">AI Work 助手</div>
-        <div className="text-[11px] text-slate-400 dark:text-zinc-500">统一多平台控制台</div>
+        <div className="truncate text-sm font-semibold">QuotaDeck</div>
+        <div className="text-[11px] text-slate-400 dark:text-zinc-500">Unified AI Pool Dashboard</div>
       </div>
 
       <nav className="flex-1 space-y-1 p-3">

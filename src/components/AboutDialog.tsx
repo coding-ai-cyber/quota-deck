@@ -1,17 +1,16 @@
-import { Github, Globe } from 'lucide-react';
+import { Github, ExternalLink } from 'lucide-react';
 import { Modal } from './ui';
 import {
   APP_NAME,
   APP_TAGLINE,
   APP_OVERVIEW,
-  APP_AUTHOR,
+  APP_MAINTAINER,
   APP_COPYRIGHT,
   APP_DISCLAIMER,
   LINK_GITHUB,
-  LINK_BLOG,
   LINK_REPO,
+  LINK_UPSTREAM,
   APP_VERSION,
-  promoBanner,
 } from '../lib/about';
 
 export default function AboutDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -58,35 +57,26 @@ export default function AboutDialog({ open, onClose }: { open: boolean; onClose:
             <Github size={14} /> GitHub
           </a>
           <a
-            href={LINK_BLOG}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-          >
-            <Globe size={14} /> 个人博客
-          </a>
-          <a
             href={LINK_REPO}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
           >
-            <Github size={14} /> 项目仓库 / README
+            <Github size={14} /> QuotaDeck 仓库
+          </a>
+          <a
+            href={LINK_UPSTREAM}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
+          >
+            <ExternalLink size={14} /> 上游原项目
           </a>
         </div>
 
-        {/* 软件宣传图 */}
-        <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-zinc-700">
-          <img
-            src={promoBanner}
-            alt="AI Work 助手 — 多账号签到与管理一站式工作台"
-            className="w-full"
-          />
-        </div>
-
-        {/* 作者与版权 */}
-        <div className="space-y-0.5 text-xs text-slate-500 dark:text-zinc-400">
-          <div>作者：{APP_AUTHOR}</div>
+        {/* 维护与版权（保留 MIT 原作者版权声明） */}
+        <div className="space-y-0.5 border-t border-slate-100 pt-3 text-xs text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+          <div>维护 / 二次开发：{APP_MAINTAINER}</div>
           <div>{APP_COPYRIGHT}</div>
           <div className="pt-1 text-[11px] leading-relaxed text-slate-400 dark:text-zinc-500">{APP_DISCLAIMER}</div>
         </div>

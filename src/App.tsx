@@ -193,7 +193,7 @@ export default function App() {
             >
               <Menu size={20} />
             </button>
-            <span className="text-sm font-medium">AI Work 助手</span>
+            <span className="text-sm font-medium">QuotaDeck</span>
           </div>
           {drawerOpen && (
             <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true">
