@@ -39,10 +39,14 @@ use num_bigint::BigUint;
 
 /// 推理网关（`/algo/...`）使用的 COSY 协议版本（蓝本对拍值，探针联调确认）
 pub const GATEWAY_COSY_VERSION: &str = "1.1.38";
+/// 国际版推理网关（`*.qoder.sh`）使用的 COSY 协议版本（对齐 qoder2api-hub 实测）
+pub const GLOBAL_GATEWAY_COSY_VERSION: &str = "1.1.75";
 /// COSY 网关客户端类型（桌面 CLI 形态；与 openapi 域的 COSY_CLIENT_TYPE="10" 不同）
 pub const CLIENT_TYPE: &str = "5";
 /// 数据策略：不同意用于训练
 pub const DATA_POLICY: &str = "disagree";
+/// 国际版数据策略（对齐 qoder2api-hub 实测）
+pub const GLOBAL_DATA_POLICY: &str = "agree";
 /// 登录版本标识
 pub const LOGIN_VERSION: &str = "v2";
 
@@ -50,6 +54,8 @@ pub const LOGIN_VERSION: &str = "v2";
 const MACHINE_TYPE: &str = "5";
 /// `Cosy-Clientip`：本机回环（源实现写死该值）
 const CLIENT_IP: &str = "127.0.0.1";
+/// 国际版 `Cosy-Clientip`（对齐 qoder2api-hub 实测）
+const GLOBAL_CLIENT_IP: &str = "169.254.198.161";
 
 /// COSY 身份加密用的 RSA 公钥模数（1024 位，hex，无前导零）。
 ///
@@ -91,6 +97,22 @@ pub fn build_cosy_headers(
     request_url: &str,
     identity: &CosyIdentity<'_>,
 ) -> Result<Vec<(String, String)>, String> {
+    build_cosy_headers_for_region(body, request_url, identity, false)
+}
+
+/// 按区域构造 COSY 签名头：CN 与既有 `build_cosy_headers` 逐字节一致；
+/// Global 对齐 qoder2api-hub（1.1.75 / agree / 169.254.198.161），复用同一套加密与签名算法。
+pub fn build_cosy_headers_for_region(
+    body: Option<&[u8]>,
+    request_url: &str,
+    identity: &CosyIdentity<'_>,
+    is_global: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let (cosy_version, data_policy, client_ip) = if is_global {
+        (GLOBAL_GATEWAY_COSY_VERSION, GLOBAL_DATA_POLICY, GLOBAL_CLIENT_IP)
+    } else {
+        (GATEWAY_COSY_VERSION, DATA_POLICY, CLIENT_IP)
+    };
     if identity.user_id.is_empty() {
         return Err("Qoder 账号缺少用户标识，无法签名".to_string());
     }
@@ -101,13 +123,6 @@ pub fn build_cosy_headers(
     // 一次性 AES 密钥：16 个 ASCII 字符（源实现取 UUID 去连字符后前 16 位，同语义）
     let aes_key = random_aes_key16();
 
-    // 身份 JSON：键顺序照抄源实现（uid / security_oauth_token / name / aid / email）。
-    // ── 为什么手写而不是 `json!` ── 本项目 serde_json 未开 preserve_order，
-    // `Value::Object` 是按键排序的 BTreeMap：`json!` 出来的键序是
-    // aid / email / name / security_oauth_token / uid。这段 JSON 会被 AES 加密进
-    // info、再 base64 进 payload，整条字节串参与签名——与参考实现逐字节一致是
-    // 一条能靠对拍证伪的硬保证；键序漂移会让这条保证消失。各字段用 to_string
-    // 单独转义，拼出来仍是合法 JSON（值里含引号/中文时也不会拼坏）。
     let user_info = identity_json(identity);
     let info = aes128_cbc_base64(&aes_key, user_info.as_bytes())?;
     let cosy_key = rsa_encrypt_base64(&aes_key)?;
@@ -115,11 +130,9 @@ pub fn build_cosy_headers(
     let request_id = uuid::Uuid::new_v4().to_string();
     let timestamp = now_secs().to_string();
 
-    // payload 同样按源实现的键序手写：version / requestId / info / cosyVersion /
-    // ideVersion。info 是 base64、requestId 是 UUID、版本是常量，都不需要转义。
     let payload_src = format!(
         "{{\"version\":\"v1\",\"requestId\":\"{request_id}\",\"info\":\"{info}\",\
-         \"cosyVersion\":\"{GATEWAY_COSY_VERSION}\",\"ideVersion\":\"\"}}"
+         \"cosyVersion\":\"{cosy_version}\",\"ideVersion\":\"\"}}"
     );
     let payload = base64::engine::general_purpose::STANDARD.encode(payload_src.as_bytes());
 
@@ -151,17 +164,17 @@ pub fn build_cosy_headers(
         ("Cosy-Key".to_string(), cosy_key),
         ("Cosy-User".to_string(), identity.user_id.to_string()),
         ("Cosy-Date".to_string(), timestamp),
-        ("Cosy-Version".to_string(), GATEWAY_COSY_VERSION.to_string()),
+        ("Cosy-Version".to_string(), cosy_version.to_string()),
         ("Cosy-Machineid".to_string(), identity.machine_id.to_string()),
         ("Cosy-Machinetoken".to_string(), identity.machine_id.to_string()),
         ("Cosy-Machinetype".to_string(), MACHINE_TYPE.to_string()),
         ("Cosy-Machineos".to_string(), machine_os()),
         ("Cosy-Clienttype".to_string(), CLIENT_TYPE.to_string()),
-        ("Cosy-Clientip".to_string(), CLIENT_IP.to_string()),
+        ("Cosy-Clientip".to_string(), client_ip.to_string()),
         ("Cosy-Bodyhash".to_string(), body_hash),
         ("Cosy-Bodylength".to_string(), body_bytes.len().to_string()),
         ("Cosy-Sigpath".to_string(), sig_path),
-        ("Cosy-Data-Policy".to_string(), DATA_POLICY.to_string()),
+        ("Cosy-Data-Policy".to_string(), data_policy.to_string()),
         ("Cosy-Organization-Id".to_string(), String::new()),
         ("Cosy-Organization-Tags".to_string(), String::new()),
         ("Login-Version".to_string(), LOGIN_VERSION.to_string()),
@@ -583,5 +596,33 @@ mod tests {
         for (k, v) in &headers {
             println!("{k}: {v}");
         }
+    }
+
+    #[test]
+    fn build_cosy_headers_global_overrides_version_policy_ip() {
+        let id = CosyIdentity {
+            user_id: "10001",
+            auth_token: "tok",
+            name: "n",
+            email: "",
+            machine_id: "mid",
+        };
+        let headers = build_cosy_headers_for_region(
+            Some(b"{}"),
+            "https://api3.qoder.sh/algo/api/v2/service/pro/sse/agent_chat_generation?Encode=1",
+            &id,
+            true,
+        )
+        .unwrap();
+        let get = |k: &str| headers.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+        assert_eq!(get("Cosy-Version"), Some("1.1.75"));
+        assert_eq!(get("Cosy-Data-Policy"), Some("agree"));
+        assert_eq!(get("Cosy-Clientip"), Some("169.254.198.161"));
+        let parts: Vec<&str> = get("Authorization").unwrap().split('.').collect();
+        let payload = String::from_utf8(
+            base64::engine::general_purpose::STANDARD.decode(parts[1]).unwrap(),
+        )
+        .unwrap();
+        assert!(payload.contains("\"cosyVersion\":\"1.1.75\""));
     }
 }

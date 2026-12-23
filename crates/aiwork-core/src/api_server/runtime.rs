@@ -424,6 +424,23 @@ pub fn build_shared(state: &AppState) -> Arc<ApiSharedState> {
         trae_enabled: std::sync::atomic::AtomicBool::new(pool_file.trae_enabled),
         qoder_pool,
         qoder_enabled: std::sync::atomic::AtomicBool::new(pool_file.qoder_enabled),
+        qoder_global_pool: {
+            let gp = ApiPool::new();
+            let g_accounts = qoder_upstream_accounts_for_region(
+                state,
+                crate::tasks::qoder_common::QoderRegion::Global,
+            );
+            let g_uids: Vec<String> = if pool_file.qoder_global_enabled_uids.is_empty() {
+                g_accounts.iter().map(|a| a.uid.clone()).collect()
+            } else {
+                pool_file.qoder_global_enabled_uids.clone()
+            };
+            gp.sync_from_qoder(&g_accounts, &g_uids);
+            gp.set_strategy(PoolStrategy::resolve_qoder(&pool_file.strategy, &pool_file.qoder_strategy));
+            gp.set_concurrency_limit(pool_file.qoder_account_concurrency_limit);
+            gp
+        },
+        qoder_global_enabled: std::sync::atomic::AtomicBool::new(pool_file.qoder_global_enabled),
         // Qoder 凭证按次解析回调：PAT 换 24h 作业令牌 / 客户端通道惰性刷新
         //（ensure_fresh 全防护：并发锁 + 落库 + 指纹注入），池内 jwt 仅快照展示
         qoder_identity: {
@@ -997,7 +1014,10 @@ pub fn apply_pool_snapshot(
     // Qoder 池同步（api_pool.json.qoder_enabled_uids 白名单 + qoder_group_ids 分组筛选，
     // 对齐 Buddy 池 wb_group_filter 语义：非空时仅纳入所选分组的账号，未分组不参与；
     // token 空不入池；积分三键快照入池（issue #91 reserve 过滤 + issue #102 智能调度））
-    let qoder_accounts_all = qoder_upstream_accounts(state);
+    let qoder_accounts_all = qoder_upstream_accounts_for_region(
+        state,
+        crate::tasks::qoder_common::QoderRegion::Cn,
+    );
     let qoder_group_filter: Option<std::collections::HashSet<&str>> =
         if pool_file.qoder_group_ids.is_empty() {
             None
@@ -1024,6 +1044,18 @@ pub fn apply_pool_snapshot(
     //（支持模型 qoder 源恒「未启用」、调度配置无 Qoder 候选）
     let qoder_uids: Vec<String> = qoder_accounts.iter().map(|a| a.uid.clone()).collect();
     qoder_pool.sync_from_qoder(&qoder_accounts, &effective_qoder_uids(&pool_file, &qoder_uids));
+    if let Some(shared) = gateway_shared() {
+        let g_accounts = qoder_upstream_accounts_for_region(
+            state,
+            crate::tasks::qoder_common::QoderRegion::Global,
+        );
+        let g_uids: Vec<String> = if pool_file.qoder_global_enabled_uids.is_empty() {
+            g_accounts.iter().map(|a| a.uid.clone()).collect()
+        } else {
+            pool_file.qoder_global_enabled_uids.clone()
+        };
+        shared.qoder_global_pool.sync_from_qoder(&g_accounts, &g_uids);
+    }
     // buddy-ai 独立池装配：buddy_ai_accounts 表独立取号独立入池，与 wb 池零混居
     //（§3.1 硬约束 1）；fail-open 全量含凭证账号入池（禁用由 needs_relogin 表达，
     // 对齐 Qoder 池语义）。分组筛选先行（buddy_ai_group_ids 非空时仅纳入所选分组，
@@ -1247,6 +1279,13 @@ pub fn wb_upstream_accounts(state: &AppState) -> Vec<WbSyncAccount> {
 /// 池内 access_token 仅快照展示（请求时经 qoder_identity 回调按次解析凭证）；
 /// machine_id 为账号绑定指纹透传（COSY 头签名依赖）。仅纳入有凭证的账号。
 pub fn qoder_upstream_accounts(state: &AppState) -> Vec<crate::api_server::pool::QoderSyncAccount> {
+    qoder_upstream_accounts_for_region(state, crate::tasks::qoder_common::QoderRegion::Cn)
+}
+
+pub fn qoder_upstream_accounts_for_region(
+    state: &AppState,
+    region: crate::tasks::qoder_common::QoderRegion,
+) -> Vec<crate::api_server::pool::QoderSyncAccount> {
     use serde_json::Value;
     let pool = crate::store::docs::qoder_pool_load(&store::db(&state.data_dir));
     let tokens = crate::tasks::qoder_common::load_token_store(state)
@@ -1261,6 +1300,12 @@ pub fn qoder_upstream_accounts(state: &AppState) -> Vec<crate::api_server::pool:
         .map(|v| v.as_slice())
         .unwrap_or(&[])
     {
+        let acct_region = crate::tasks::qoder_common::parse_region(
+            a.get("region").and_then(Value::as_str),
+        );
+        if acct_region != region {
+            continue;
+        }
         let uid = a.get("id").and_then(Value::as_str).unwrap_or("").to_string();
         if uid.is_empty() {
             continue;

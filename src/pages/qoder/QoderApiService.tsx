@@ -36,6 +36,7 @@ export default function QoderApiService() {
   const pushToast = useAppStore((s) => s.pushToast);
   const [pool, setPool] = useState<ApiPoolFile | null>(null);
   const [qoderEnabled, setQoderEnabled] = useState(false);
+  const [qoderGlobalEnabled, setQoderGlobalEnabled] = useState(false);
   // F-80-余 v2：竞速对冲阈值（0 = 关闭）+ 会话粘性开关（默认关）
   const [qoderHedgeThresholdMs, setQoderHedgeThresholdMs] = useState(8_000);
   const [qoderStickyEnabled, setQoderStickyEnabled] = useState(false);
@@ -137,6 +138,7 @@ export default function QoderApiService() {
       setTagDefs(tags);
       if (pf) {
         setQoderEnabled(pf.qoder_enabled ?? false);
+        setQoderGlobalEnabled(pf.qoder_global_enabled ?? false);
         // F-80-余 v2 参数回显（缺省对齐后端 serde default：对冲 8s / 粘性关）
         setQoderHedgeThresholdMs(pf.qoder_hedge_threshold_ms ?? 8_000);
         setQoderStickyEnabled(pf.qoder_sticky_enabled ?? false);
@@ -227,6 +229,7 @@ export default function QoderApiService() {
       await withMinDelay(
         api.apiServer.poolSet(pool?.enabled_uids ?? [], pool?.strategy, pool?.group_ids, {
           qoderEnabled,
+          qoderGlobalEnabled,
           qoderHedgeThresholdMs,
           qoderStickyEnabled,
           qoderAccountConcurrencyLimit,
@@ -681,6 +684,20 @@ export default function QoderApiService() {
                   <Badge tone="amber">上游未启用 — Qoder 源模型将显式报错</Badge>
                 )}
               </div>
+              <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-slate-100/60 dark:hover:bg-zinc-800/60">
+                <input
+                  type="checkbox"
+                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                  checked={qoderGlobalEnabled}
+                  onChange={() => setQoderGlobalEnabled((v) => !v)}
+                />
+                <span className="min-w-0">
+                  <span className="block text-xs text-slate-700 dark:text-zinc-200">启用 Qoder 国际版上游（qoder-global）</span>
+                  <span className="block text-[11px] leading-4 text-slate-400 dark:text-zinc-500">
+                    独立池路由国际版账号（api3 → api2 → api1.qoder.sh），通过 <code className="font-mono">qoder-global/模型名</code> 前缀显式调用，与国内池隔离
+                  </span>
+                </span>
+              </label>
               <p className="px-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
                 上方勾选与分组筛选决定 Qoder 池取号范围（清空勾选 = 全部含凭证账号自动入池）；
                 池间顺序由全局 API 管理「调度策略中心」的节点链决定，可为单个模型固定节点链；池内取号策略沿用已有配置。

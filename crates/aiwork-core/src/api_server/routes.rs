@@ -711,6 +711,7 @@ pub(crate) fn no_healthy_detail_with_model(
         TargetPool::Buddy => &state.wb_pool,
         TargetPool::BuddyAi => &state.buddy_ai_pool,
         TargetPool::Qoder => &state.qoder_pool,
+        TargetPool::QoderGlobal => &state.qoder_global_pool,
         TargetPool::CodeArts => &state.codearts_pool,
         // custom 池无账号列表，无 healthier 账号枚举——直接按错误矩阵基准文案返回
         // （v3：组内全熔断 → NoHealthy(Custom) 走此处；前缀锁池即 503 单池语义）
@@ -779,6 +780,7 @@ pub(crate) fn no_healthy_detail_with_model(
             TargetPool::Buddy => " hint=Buddy 池内 0 账号：请在「Buddy · 资源调度」页的 WB 上游池设置中勾选账号入池",
             TargetPool::BuddyAi => " hint=Buddy 国际池内 0 账号：请在「BuddyAI · 资源调度」页的国际版池设置中勾选账号入池",
             TargetPool::Qoder => " hint=Qoder 池内 0 账号：请检查 Qoder 池的分组/标签筛选与账号入池设置",
+            TargetPool::QoderGlobal => " hint=Qoder 国际版池内 0 账号：请先录入国际版账号并启用 qoder-global 上游",
             TargetPool::CodeArts => " hint=CodeArts 池内 0 账号：请在「CodeArts 账号管理」录入 AK/SK 凭证并开启上游开关",
             // Custom 池在上方 pool_ref 匹配处已 early-return，此分支不可达；
             // 保留以满足穷尽匹配，防后续重构移动 early-return 时漏配文案
@@ -938,6 +940,7 @@ fn skipped_pool_note(state: &ApiSharedState, failed: TargetPool, model: &str) ->
                     None
                 }
             }
+            TargetPool::QoderGlobal => None,
             TargetPool::BuddyAi => {
                 if state
                     .buddy_ai_enabled
@@ -1630,13 +1633,16 @@ pub async fn chat_completions(
                 }
                 return wb_route::wb_aggregate_chat(state_clone, buddy_ai, body_vec, r.model, stream, start_ts, Protocol::OpenAi, key_str, guard, std::collections::HashSet::new()).await;
             }
-            TargetPool::Qoder => {
-                // Qoder 上游（p3-3）：请求体由执行路径按目录条目构造（agent 信封），
-                // 无 effort/后缀预处理（思考档位由 resolve_thinking 按条目解析）
+            TargetPool::Qoder | TargetPool::QoderGlobal => {
+                let region = if r.pool == TargetPool::QoderGlobal {
+                    crate::tasks::qoder_upstream::QoderRegion::Global
+                } else {
+                    crate::tasks::qoder_upstream::QoderRegion::Cn
+                };
                 if stream {
-                    return super::qoder_route::qoder_stream_chat(state_clone, body_vec, r.model, start_ts, Protocol::OpenAi, key_str, guard, std::collections::HashSet::new(), r.fallback_chain);
+                    return super::qoder_route::qoder_stream_chat_for_region(state_clone, body_vec, r.model, start_ts, Protocol::OpenAi, key_str, guard, std::collections::HashSet::new(), r.fallback_chain, region);
                 }
-                return super::qoder_route::qoder_aggregate_chat(state_clone, body_vec, r.model, stream, start_ts, Protocol::OpenAi, key_str, guard).await;
+                return super::qoder_route::qoder_aggregate_chat_for_region(state_clone, body_vec, r.model, stream, start_ts, Protocol::OpenAi, key_str, guard, region).await;
             }
             TargetPool::CodeArts => {
                 // CodeArts 上游（阶段2）：AK/SK 签名推理，OpenAI 兼容 SSE
@@ -2038,12 +2044,16 @@ pub async fn messages(
                 }
                 return wb_route::wb_aggregate_chat(state_clone, buddy_ai, body_vec, r.model, stream, start_ts, Protocol::Anthropic, key_str, guard, std::collections::HashSet::new()).await;
             }
-            TargetPool::Qoder => {
-                // Qoder 上游（p3-3）：Anthropic 入参已在端点层投影为 OpenAI 内部格式
+            TargetPool::Qoder | TargetPool::QoderGlobal => {
+                let region = if r.pool == TargetPool::QoderGlobal {
+                    crate::tasks::qoder_upstream::QoderRegion::Global
+                } else {
+                    crate::tasks::qoder_upstream::QoderRegion::Cn
+                };
                 if stream {
-                    return super::qoder_route::qoder_stream_chat(state_clone, body_vec, r.model, start_ts, Protocol::Anthropic, key_str, guard, std::collections::HashSet::new(), r.fallback_chain);
+                    return super::qoder_route::qoder_stream_chat_for_region(state_clone, body_vec, r.model, start_ts, Protocol::Anthropic, key_str, guard, std::collections::HashSet::new(), r.fallback_chain, region);
                 }
-                return super::qoder_route::qoder_aggregate_chat(state_clone, body_vec, r.model, stream, start_ts, Protocol::Anthropic, key_str, guard).await;
+                return super::qoder_route::qoder_aggregate_chat_for_region(state_clone, body_vec, r.model, stream, start_ts, Protocol::Anthropic, key_str, guard, region).await;
             }
             TargetPool::CodeArts => {
                 if stream {
@@ -2208,12 +2218,16 @@ pub async fn completions(
                 }
                 return wb_route::wb_aggregate_chat(state_clone, buddy_ai, body_vec, r.model, stream, start_ts, Protocol::OpenAiText, key_str, guard, std::collections::HashSet::new()).await;
             }
-            TargetPool::Qoder => {
-                // Qoder 上游（p3-3）：text completions 入参已在端点层投影为内部格式
+            TargetPool::Qoder | TargetPool::QoderGlobal => {
+                let region = if r.pool == TargetPool::QoderGlobal {
+                    crate::tasks::qoder_upstream::QoderRegion::Global
+                } else {
+                    crate::tasks::qoder_upstream::QoderRegion::Cn
+                };
                 if stream {
-                    return super::qoder_route::qoder_stream_chat(state_clone, body_vec, r.model, start_ts, Protocol::OpenAiText, key_str, guard, std::collections::HashSet::new(), r.fallback_chain);
+                    return super::qoder_route::qoder_stream_chat_for_region(state_clone, body_vec, r.model, start_ts, Protocol::OpenAiText, key_str, guard, std::collections::HashSet::new(), r.fallback_chain, region);
                 }
-                return super::qoder_route::qoder_aggregate_chat(state_clone, body_vec, r.model, stream, start_ts, Protocol::OpenAiText, key_str, guard).await;
+                return super::qoder_route::qoder_aggregate_chat_for_region(state_clone, body_vec, r.model, stream, start_ts, Protocol::OpenAiText, key_str, guard, region).await;
             }
             TargetPool::CodeArts => {
                 if stream {
@@ -4823,6 +4837,8 @@ mod tests {
             trae_enabled: std::sync::atomic::AtomicBool::new(true),
             qoder_pool: super::super::pool::ApiPool::new(),
             qoder_enabled: std::sync::atomic::AtomicBool::new(true),
+            qoder_global_pool: super::super::pool::ApiPool::new(),
+            qoder_global_enabled: std::sync::atomic::AtomicBool::new(false),
             qoder_identity: None,
             qoder_hedge_threshold_ms: std::sync::atomic::AtomicU64::new(0),
             qoder_sticky_enabled: std::sync::atomic::AtomicBool::new(false),

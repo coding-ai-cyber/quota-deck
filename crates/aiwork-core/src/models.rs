@@ -657,6 +657,12 @@ pub struct ApiPoolFile {
     /// 对齐 Buddy 池 wb_enabled_uids 语义）；非空 = 仅列表内账号参与调度
     #[serde(default)]
     pub qoder_enabled_uids: Vec<String>,
+    /// Qoder 国际版（qoder-global）独立池上游开关：默认 false（显式开启制）
+    #[serde(default)]
+    pub qoder_global_enabled: bool,
+    /// Qoder 国际版池入池白名单（qoder-global: 账号 id）：空 = fail-open 全量国际账号入池
+    #[serde(default)]
+    pub qoder_global_enabled_uids: Vec<String>,
     /// Qoder 池慢请求竞速对冲阈值毫秒（F-80-余 v2，同 wb_hedge_threshold_ms）：
     /// 默认 8000（对齐上游与 WB/Trae 池；此前 serde default 0 与 UI 回显 8s 不一致，
     /// 未保存过配置时实际恒关）；0 = 关闭
@@ -895,6 +901,8 @@ impl Default for ApiPoolFile {
             wb_group_ids: Vec::new(),
             qoder_enabled: true,
             qoder_enabled_uids: Vec::new(),
+            qoder_global_enabled: false,
+            qoder_global_enabled_uids: Vec::new(),
             qoder_hedge_threshold_ms: default_hedge_threshold_ms(),
             qoder_sticky_enabled: false,
             qoder_account_concurrency_limit: default_account_concurrency_limit(),

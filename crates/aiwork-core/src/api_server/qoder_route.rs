@@ -791,9 +791,26 @@ pub fn qoder_stream_chat(
     encoded: std::collections::HashSet<String>,
     fallback: Vec<super::dispatch::PoolCandidate>,
 ) -> Response {
-    let (tx, rx) = tokio::sync::mpsc::channel(64);
+    qoder_stream_chat_for_region(
+        state, body_vec, model, start_ts, proto, key_id, guard, encoded, fallback,
+        qoder_upstream::QoderRegion::Cn,
+    )
+}
 
-    // 批次 D-1 线程隔离：流任务迁入专用阻塞池（同 wb_stream_chat）
+#[allow(clippy::too_many_arguments)]
+pub fn qoder_stream_chat_for_region(
+    state: Arc<ApiSharedState>,
+    body_vec: Vec<u8>,
+    model: String,
+    start_ts: Instant,
+    proto: Protocol,
+    key_id: String,
+    guard: InflightGuard,
+    encoded: std::collections::HashSet<String>,
+    fallback: Vec<super::dispatch::PoolCandidate>,
+    region: qoder_upstream::QoderRegion,
+) -> Response {
+    let (tx, rx) = tokio::sync::mpsc::channel(64);
     super::stream_runtime().spawn_blocking(move || {
         let chat_id = match proto {
             Protocol::OpenAi => format!("chatcmpl-{}", now_ts()),
@@ -801,24 +818,17 @@ pub fn qoder_stream_chat(
             Protocol::Anthropic => format!("msg_{}", now_ts()),
             Protocol::Responses => format!("resp_{}", now_ts()),
         };
-
-        // SSE keep-alive 15s：watch + DoneSignal 方案（主任务结束含 panic 展开
-        // 置 done=true，ticker 退出放行流终结）——与 wb_stream_chat 同构
         let (done_tx, mut done_rx) = tokio::sync::watch::channel(false);
         let _done = super::routes::DoneSignal(done_tx);
         {
             let tx2 = tx.clone();
             tokio::spawn(async move {
                 let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
-                tick.tick().await; // 首个 tick 立即返回，跳过
+                tick.tick().await;
                 loop {
                     tokio::select! {
                         _ = tick.tick() => {
-                            if tx2
-                                .send(Ok(bytes::Bytes::from(": keep-alive\n\n")))
-                                .await
-                                .is_err()
-                            {
+                            if tx2.send(Ok(bytes::Bytes::from(": keep-alive\n\n"))).await.is_err() {
                                 break;
                             }
                         }
@@ -827,10 +837,11 @@ pub fn qoder_stream_chat(
                 }
             });
         }
-
-        run_qoder_stream(&state, &body_vec, &model, proto, &key_id, &chat_id, &tx, start_ts, guard, &encoded, &fallback);
+        run_qoder_stream_for_region(
+            &state, &body_vec, &model, proto, &key_id, &chat_id, &tx, start_ts, guard, &encoded,
+            &fallback, region,
+        );
     });
-
     let stream = ReceiverStream::new(rx);
     Response::builder()
         .header("content-type", "text/event-stream")
@@ -838,6 +849,262 @@ pub fn qoder_stream_chat(
         .header("connection", "keep-alive")
         .body(Body::from_stream(stream))
         .unwrap_or_else(|_| internal_error_response())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn run_qoder_stream_for_region(
+    state: &Arc<ApiSharedState>,
+    body_vec: &[u8],
+    model: &str,
+    proto: Protocol,
+    key_id: &str,
+    chat_id: &str,
+    tx: &tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+    start_ts: Instant,
+    guard: InflightGuard,
+    encoded: &std::collections::HashSet<String>,
+    fallback: &[super::dispatch::PoolCandidate],
+    region: qoder_upstream::QoderRegion,
+) {
+    if region == qoder_upstream::QoderRegion::Global {
+        run_qoder_global_stream(state, body_vec, model, proto, key_id, chat_id, tx, start_ts, guard, encoded);
+        return;
+    }
+    run_qoder_stream(state, body_vec, model, proto, key_id, chat_id, tx, start_ts, guard, encoded, fallback);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_qoder_global_stream(
+    state: &Arc<ApiSharedState>,
+    body_vec: &[u8],
+    model: &str,
+    proto: Protocol,
+    key_id: &str,
+    chat_id: &str,
+    tx: &tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>,
+    start_ts: Instant,
+    mut guard: InflightGuard,
+    encoded: &std::collections::HashSet<String>,
+) {
+    use std::io::BufRead as _;
+    let key_name = super::api_keys::key_name_for(&state.data_dir, key_id);
+    let peek: Value = serde_json::from_slice(body_vec).unwrap_or(json!({}));
+    let Some(entry) = qoder_upstream::resolve_strict(model, qoder_upstream::QoderRegion::Global) else {
+        let msg = format!("upstream 404 error: model {model} not in Qoder Global catalog");
+        state.logger.log_request(
+            "qoder-global", "POST", "/v1/chat/completions", model, true, 404, "-",
+            start_ts.elapsed().as_millis() as u64, &key_name, "", Some(&msg),
+        );
+        send_stream_error(tx, proto, 404, &msg);
+        return;
+    };
+    if body_has_image(&peek) && !entry_supports_images(&entry) {
+        let msg = format!("upstream 400 error: 模型 {model} 不支持视觉输入");
+        send_stream_error(tx, proto, 400, &msg);
+        return;
+    }
+    let model_key = entry.get("upstreamKey").and_then(Value::as_str).unwrap_or("").to_string();
+    let model_source = entry.pointer("/config/source").and_then(Value::as_str).unwrap_or("system").to_string();
+    let free_model = qoder_upstream::entry_is_free(&entry);
+    let (allowed_set, dedicated) = super::api_keys::constraints_for(&state.data_dir, key_id)
+        .and_then(|k| k.pool_constraints("qoder-global"))
+        .map_or((None, None), |c| (c.allowed, c.dedicated));
+    let mut tried = std::collections::HashSet::<String>::new();
+    let mut last_err = "no healthy account in qoder-global pool".to_string();
+    loop {
+        let Some((picked, _)) = state.qoder_global_pool.pick_excluding_constrained_ev(
+            &tried, allowed_set.as_ref(), dedicated.as_deref(), free_model,
+        ) else {
+            state.logger.log_request(
+                "qoder-global", "POST", "/v1/chat/completions", model, true, 503, "none",
+                start_ts.elapsed().as_millis() as u64, &key_name, "", Some(&last_err),
+            );
+            send_stream_error(tx, proto, 503, &last_err);
+            return;
+        };
+        tried.insert(picked.uid.clone());
+        guard = guard.bind_account(state.qoder_global_pool.inflight_handle(&picked.uid));
+        let Some(identity_fn) = state.qoder_identity.as_ref() else {
+            send_stream_error(tx, proto, 503, "qoder identity callback missing");
+            return;
+        };
+        let creds = match identity_fn(&picked.uid) {
+            Ok(c) => c,
+            Err(e) => {
+                state.qoder_global_pool.note_error(&picked.uid, ErrKind::Server);
+                last_err = e;
+                continue;
+            }
+        };
+        let converted = match qoder_upstream::prepare_qoder_body(&peek, &entry, &creds.uid) {
+            Ok(b) => b,
+            Err(e) => {
+                send_stream_error(tx, proto, 400, &e);
+                return;
+            }
+        };
+        let reader = match qoder_upstream::make_qoder_request_for_region(
+            qoder_upstream::QoderRegion::Global, &creds, &converted, &model_key, &model_source,
+        ) {
+            Ok(r) => r,
+            Err((code, body, _ra)) => {
+                let kind = qoder_upstream::classify_upstream_error(code, &body);
+                if matches!(kind.kind, qoder_upstream::UpstreamKind::Auth | qoder_upstream::UpstreamKind::Rate | qoder_upstream::UpstreamKind::Server | qoder_upstream::UpstreamKind::Quota) {
+                    let ek = match kind.kind {
+                        qoder_upstream::UpstreamKind::Auth => ErrKind::SessionDead,
+                        qoder_upstream::UpstreamKind::Rate => ErrKind::SoftRate,
+                        qoder_upstream::UpstreamKind::Quota => ErrKind::HardCredit,
+                        _ => ErrKind::Server,
+                    };
+                    state.qoder_global_pool.note_error(&picked.uid, ek);
+                    last_err = format!("upstream {code} error: {}", kind.message);
+                    continue;
+                }
+                send_stream_error(tx, proto, code.into(), &kind.message);
+                return;
+            }
+        };
+        let err_slot: Arc<Mutex<Option<ErrMeta>>> = Arc::new(Mutex::new(None));
+        let lines = std::io::BufReader::new(reader).lines().map_while(Result::ok);
+        let translated = qoder_upstream::QoderTranslate::new(lines, err_slot.clone(), chat_id, model);
+        let ilines = InterruptibleLines::from_iterator(Box::new(translated));
+        let (error_info, sent_any, _failed_inline, _usage) =
+            wb_sse::stream_forward_ex(ilines, tx, proto, chat_id, model, encoded, None);
+        if error_info.is_none() || sent_any {
+            state.qoder_global_pool.note_success(&picked.uid);
+            return;
+        }
+        state.qoder_global_pool.note_error(&picked.uid, ErrKind::Server);
+        last_err = error_info.map(|(_, m)| m).unwrap_or_else(|| "qoder-global stream error".to_string());
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn qoder_aggregate_chat_for_region(
+    state: Arc<ApiSharedState>,
+    body_vec: Vec<u8>,
+    model: String,
+    stream: bool,
+    start_ts: Instant,
+    proto: Protocol,
+    key_id: String,
+    guard: InflightGuard,
+    region: qoder_upstream::QoderRegion,
+) -> Response {
+    if region == qoder_upstream::QoderRegion::Cn {
+        return qoder_aggregate_chat(state, body_vec, model, stream, start_ts, proto, key_id, guard).await;
+    }
+    let model_out = model.clone();
+    let result = super::stream_runtime().spawn_blocking(move || -> Result<Value, String> {
+        use std::io::BufRead as _;
+        let mut guard = guard;
+        let peek: Value = serde_json::from_slice(&body_vec).unwrap_or(json!({}));
+        let Some(entry) = qoder_upstream::resolve_strict(&model, qoder_upstream::QoderRegion::Global) else {
+            return Err(format!("upstream 404 error: model {model} not in Qoder Global catalog"));
+        };
+        if body_has_image(&peek) && !entry_supports_images(&entry) {
+            return Err(format!("upstream 400 error: 模型 {model} 不支持视觉输入"));
+        }
+        let model_key = entry.get("upstreamKey").and_then(Value::as_str).unwrap_or("").to_string();
+        let model_source = entry.pointer("/config/source").and_then(Value::as_str).unwrap_or("system").to_string();
+        let free_model = qoder_upstream::entry_is_free(&entry);
+        let (allowed_set, dedicated) = super::api_keys::constraints_for(&state.data_dir, &key_id)
+            .and_then(|k| k.pool_constraints("qoder-global"))
+            .map_or((None, None), |c| (c.allowed, c.dedicated));
+        let mut tried = std::collections::HashSet::<String>::new();
+        let mut last_err = "no healthy account in qoder-global pool".to_string();
+        loop {
+            let Some((picked, _)) = state.qoder_global_pool.pick_excluding_constrained_ev(
+                &tried, allowed_set.as_ref(), dedicated.as_deref(), free_model,
+            ) else {
+                return Err(last_err);
+            };
+            tried.insert(picked.uid.clone());
+            guard = guard.bind_account(state.qoder_global_pool.inflight_handle(&picked.uid));
+            let identity_fn = state.qoder_identity.as_ref().ok_or_else(|| "qoder identity callback missing".to_string())?;
+            let creds = match identity_fn(&picked.uid) {
+                Ok(c) => c,
+                Err(e) => {
+                    state.qoder_global_pool.note_error(&picked.uid, ErrKind::Server);
+                    last_err = e;
+                    continue;
+                }
+            };
+            let converted = qoder_upstream::prepare_qoder_body(&peek, &entry, &creds.uid)
+                .map_err(|e| format!("upstream 400 error: {e}"))?;
+            let reader = match qoder_upstream::make_qoder_request_for_region(
+                qoder_upstream::QoderRegion::Global, &creds, &converted, &model_key, &model_source,
+            ) {
+                Ok(r) => r,
+                Err((code, body, _ra)) => {
+                    let kind = qoder_upstream::classify_upstream_error(code, &body);
+                    if matches!(kind.kind, qoder_upstream::UpstreamKind::Auth | qoder_upstream::UpstreamKind::Rate | qoder_upstream::UpstreamKind::Server | qoder_upstream::UpstreamKind::Quota) {
+                        let ek = match kind.kind {
+                            qoder_upstream::UpstreamKind::Auth => ErrKind::SessionDead,
+                            qoder_upstream::UpstreamKind::Rate => ErrKind::SoftRate,
+                            qoder_upstream::UpstreamKind::Quota => ErrKind::HardCredit,
+                            _ => ErrKind::Server,
+                        };
+                        state.qoder_global_pool.note_error(&picked.uid, ek);
+                        last_err = format!("upstream {code} error: {}", kind.message);
+                        continue;
+                    }
+                    return Err(format!("upstream {code} error: {}", kind.message));
+                }
+            };
+            let err_slot: Arc<Mutex<Option<ErrMeta>>> = Arc::new(Mutex::new(None));
+            let agg_chat_id = format!("chatcmpl-{}", now_ts());
+            let lines = std::io::BufReader::new(reader).lines().map_while(Result::ok);
+            let translated = qoder_upstream::QoderTranslate::new(lines, err_slot, &agg_chat_id, &model);
+            let (resp, error) = wb_sse::aggregate(translated, &agg_chat_id, None);
+            if let Some(mut r) = resp {
+                if error.is_none() {
+                    r["model"] = json!(model);
+                    state.qoder_global_pool.note_success(&picked.uid);
+                    state.logger.log_request(
+                        "qoder-global", "POST", "/v1/chat/completions", &model, stream, 200,
+                        &picked.uid, start_ts.elapsed().as_millis() as u64, &key_id,
+                        &state.qoder_global_pool.name_of(&picked.uid), None,
+                    );
+                    return Ok(r);
+                }
+            }
+            state.qoder_global_pool.note_error(&picked.uid, ErrKind::Server);
+            last_err = error.map(|(_, m)| m).unwrap_or_else(|| "qoder-global empty response".to_string());
+        }
+    })
+    .await;
+    match result {
+        Ok(Ok(resp)) => {
+            let body = match proto {
+                Protocol::Anthropic => wb_sse::completion_to_anthropic(&resp, &format!("msg_{}", now_ts()), &model_out, None),
+                Protocol::OpenAiText => wb_sse::completion_to_text(&resp, &model_out),
+                Protocol::Responses => super::wb_responses::completion_to_responses(&resp, &format!("resp_{}", now_ts()), &model_out, &std::collections::HashSet::new()),
+                Protocol::OpenAi => resp,
+            };
+            Response::builder()
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap_or_else(|_| internal_error_response())
+        }
+        Ok(Err(msg)) => {
+            let upstream_status = msg
+                .strip_prefix("upstream ")
+                .and_then(|rest| rest.split(' ').next())
+                .and_then(|s| s.parse::<u16>().ok());
+            let status = match upstream_status {
+                Some(s) if (400..500).contains(&s) && !matches!(s, 401 | 403) => {
+                    StatusCode::from_u16(s).unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
+                }
+                _ => StatusCode::SERVICE_UNAVAILABLE,
+            };
+            match proto {
+                Protocol::Anthropic => anthropic_error(status, "api_error", &msg),
+                _ => openai_error(status, "upstream_error", &msg),
+            }
+        }
+        Err(e) => openai_error(StatusCode::INTERNAL_SERVER_ERROR, "internal_error", &format!("task join error: {e}")),
+    }
 }
 
 /// F-81：跨池移交尝试（流式两处耗尽收尾共用）。成功 = 剩余流已移交下一池

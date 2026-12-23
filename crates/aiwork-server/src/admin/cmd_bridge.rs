@@ -366,6 +366,8 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let qoder_reserve_credits = opt_arg(&args, "qoder_reserve_credits")?;
             let buddy_ai_reserve_credits = opt_arg(&args, "buddy_ai_reserve_credits")?;
             let codearts_reserve_credits = opt_arg(&args, "codearts_reserve_credits")?;
+            let qoder_global_enabled = opt_arg(&args, "qoder_global_enabled")?;
+            let qoder_global_uids = opt_arg(&args, "qoder_global_uids")?;
             api_server_cmd::pool_set(
                 state,
                 uids,
@@ -425,6 +427,8 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
                 qoder_reserve_credits,
                 buddy_ai_reserve_credits,
                 codearts_reserve_credits,
+                qoder_global_enabled,
+                qoder_global_uids,
             )
             .and_then(to_json)
         }
@@ -908,7 +912,9 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
         "qoder_account_import_pat" => {
             let name_ = opt_arg(&args, "name")?;
             let pat = arg(&args, "pat")?;
-            qoder::qoder_account_import_pat(state, name_, pat).and_then(to_json)
+            let region: Option<String> = opt_arg(&args, "region")?;
+            let region = aiwork_core::tasks::qoder_common::parse_region(region.as_deref());
+            qoder::qoder_account_import_pat_for_region(state, name_, pat, region).and_then(to_json)
         }
         "qoder_account_refresh_token" => {
             let account_id = arg(&args, "account_id")?;
@@ -962,15 +968,15 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             qoder::qoder_credits_history_list(state).and_then(to_json)
         }
         "qoder_oauth_login" => {
-            // 扫码全流程在后台线程执行，事件经 "qoder-oauth-progress"/"qoder-oauth-done" 广播；
-            // compat：授权超时后前端改用的兼容模式（授权 URL 不带 client_id）
             let compat = opt_arg(&args, "compat")?;
+            let region: Option<String> = opt_arg(&args, "region")?;
+            let region = aiwork_core::tasks::qoder_common::parse_region(region.as_deref());
             let events = admin.events.clone();
             let emit: qoder::QoderOauthEmitter =
                 Arc::new(move |name: &str, payload: serde_json::Value| {
                     let _ = events.send((name.to_string(), payload));
                 });
-            qoder::qoder_oauth_login(state, emit, compat).and_then(to_json)
+            qoder::qoder_oauth_login_for_region(state, emit, compat, region).and_then(to_json)
         }
         "qoder_oauth_cancel" => qoder::qoder_oauth_cancel().and_then(to_json),
         "qoder_accounts_export" => {

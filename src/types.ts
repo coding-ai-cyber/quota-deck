@@ -787,6 +787,10 @@ export interface ApiPoolFile {
   wb_pool_sticky_ttl_secs?: number;
   /** Qoder 上游开关（p3-3）：开启后 Qoder 目录模型路由到 Qoder 账号池（默认关） */
   qoder_enabled?: boolean;
+  /** Qoder 国际版（qoder-global）独立池上游开关（显式开启制，默认关） */
+  qoder_global_enabled?: boolean;
+  /** Qoder 国际版池入池白名单（qoder-global: 账号 id）；空 = fail-open 全部国际版含凭证账号入池 */
+  qoder_global_enabled_uids?: string[];
   /** Qoder 竞速对冲阈值毫秒（F-80-余 v2）：首字节超阈值向第二账号发对冲请求；0 = 关闭 */
   qoder_hedge_threshold_ms?: number;
   /** Qoder 会话粘性开关（F-80-余 v2）：同会话 TTL 内绑定同一 Qoder 账号（默认关） */
@@ -1427,6 +1431,8 @@ export interface QoderDeviceProfile {
 export interface QoderAccountView {
   id: string;
   uid: string;
+  /** 账号所属地区：cn（默认，兼容老后端缺省）| global（国际版 qoder.com） */
+  region?: 'cn' | 'global';
   nickname: string;
   phone_masked: string;
   /** free | pro | pro+ | teams（userinfo 未提供时为空） */

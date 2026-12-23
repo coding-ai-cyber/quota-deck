@@ -15,7 +15,8 @@ use crate::state::AppState;
 use crate::tasks::qoder_oauth;
 use crate::tasks::{http_agent, qoder_common};
 
-use super::common::{account_id_of, with_pool_mut, QoderAccount};
+use super::common::{account_id_of_region, with_pool_mut, QoderAccount};
+use crate::tasks::qoder_common::QoderRegion;
 
 /// OAuth 防重入（与 wb oauth 同款 AtomicBool；RAII guard 保证异常路径复位）
 static OAUTH_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -72,16 +73,20 @@ pub fn qoder_oauth_login(
     emit: QoderOauthEmitter,
     compat: Option<bool>,
 ) -> Result<String, String> {
+    qoder_oauth_login_for_region(state, emit, compat, QoderRegion::Cn)
+}
+
+pub fn qoder_oauth_login_for_region(
+    state: &AppState,
+    emit: QoderOauthEmitter,
+    compat: Option<bool>,
+    region: QoderRegion,
+) -> Result<String, String> {
     if OAUTH_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("已有 OAuth 登录在执行中，请等待完成".into());
     }
-    // 复位取消标志（上一轮会话的取消请求不应影响本次登录）
     OAUTH_CANCEL.store(false, Ordering::SeqCst);
-    let flow = if compat.unwrap_or(false) {
-        qoder_oauth::DeviceFlow::new_compat()
-    } else {
-        qoder_oauth::DeviceFlow::new()
-    };
+    let flow = qoder_oauth::DeviceFlow::new_for_region(region, !compat.unwrap_or(false));
     let auth_url = flow.auth_url.clone();
     emit_progress(&emit, "init", "请打开 Qoder 登录页完成账号授权", Some(&auth_url));
     emit_progress(&emit, "browser", "请在浏览器中完成 Qoder 账号授权（登录并确认）", Some(&auth_url));
@@ -130,7 +135,7 @@ pub fn qoder_oauth_login(
                         };
                         // nonce 回验（审查 L）：响应必须属于本次会话，防 poll 响应
                         // 被替换为其他会话的授权结果
-                        let Some((creds, uid)) = qoder_oauth::parse_poll_success(&b, &flow.nonce) else {
+                        let Some((creds, uid)) = qoder_oauth::parse_poll_success_for_region(&b, &flow.nonce, flow.region) else {
                             emit_done(&emit, &state2.data_dir, false, "", "", "授权响应校验失败（nonce 不匹配或缺少令牌字段），请重试");
                             return;
                         };
@@ -206,12 +211,13 @@ fn import_device_creds(
     mut creds: qoder_common::QoderCreds,
     uid: &str,
 ) -> Result<(String, String), String> {
-    let id = account_id_of(&creds.access_token);
-    // userinfo/plan 回填（失败容错：dt- 对 openapi 端点的可用性随客户端一致）
+    let region = creds.region;
+    let id = account_id_of_region(&creds.access_token, region);
     let agent = http_agent(15);
     let probe = qoder_common::QoderCreds {
         access_token: creds.access_token.clone(),
         kind: "client".into(),
+        region,
         ..Default::default()
     };
     let (info_uid, nickname) = qoder_common::fetch_userinfo(&agent, &probe);
@@ -223,40 +229,39 @@ fn import_device_creds(
     creds.uid = uid.clone();
     creds.nickname = nickname.clone().unwrap_or_default();
 
+    let suffix = {
+        let t = id.rsplit(':').next().unwrap_or(&id);
+        let t = t.strip_prefix("qd-").unwrap_or(t);
+        &t[..t.len().min(6)]
+    };
     let display = if let Some(n) = nickname.filter(|n| !n.is_empty()) {
         n
     } else if !uid.is_empty() {
         uid.chars().take(12).collect()
     } else {
-        format!("Qoder {}", &id[3..9])
+        format!("Qoder {suffix}")
     };
 
-    // 先持锁入池拿到最终 id，再写 token store（I10：避免先写凭证后改 id 的孤儿记录）
     let final_id = with_pool_mut(state, |accounts| {
         if let Some(a) = accounts
             .iter_mut()
-            .find(|a| a.id == id || (!uid.is_empty() && a.uid == uid))
+            .find(|a| a.id == id || (!uid.is_empty() && a.uid == uid && a.region == region))
         {
-            // 原位更新并保留原 id
             if a.nickname.is_empty() {
                 a.nickname = display.clone();
             }
             if !tier.is_empty() {
                 a.plan = tier;
             }
-            // P2 审查修复：credential_source 保守更新——仅字段为空，或凭证本体实际
-            // 变化（按 uid 命中且新令牌派生 id 与原 id 不同 = 换发）时才更新，
-            // 防同账号多通道导入时徽标随「最后导入者」漂移
             if a.credential_source.is_empty() || a.id != id {
                 a.credential_source = "client".into();
             }
-            // uid 空时不清空既有绑定（userinfo 失败且设备流未返回 uid 的降级场景）
             if !uid.is_empty() {
                 a.uid = uid.clone();
             }
+            a.region = region;
             a.needs_relogin = false;
             a.relogin_reason = String::new();
-            // 指纹回填（幂等：已有稳定绑定不覆盖，§5.10）
             if a.device_profile.is_none() {
                 a.device_profile = Some(crate::tasks::qoder_device::QoderDeviceProfile::generate());
             }
@@ -265,10 +270,10 @@ fn import_device_creds(
             accounts.push(QoderAccount {
                 id: id.clone(),
                 uid: uid.clone(),
+                region,
                 nickname: display.clone(),
                 plan: tier,
                 credential_source: "client".into(),
-                // 入池即生成稳定指纹（§5.10：一次生成永不轮换）
                 device_profile: Some(crate::tasks::qoder_device::QoderDeviceProfile::generate()),
                 ..Default::default()
             });

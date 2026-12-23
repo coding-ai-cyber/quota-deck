@@ -596,6 +596,10 @@ export const api = {
         wbGroupIds?: string[] | null;
         /** Qoder 上游开关（p3-3）；null/未传 = 保留原值 */
         qoderEnabled?: boolean;
+        /** Qoder 国际版（qoder-global）上游开关；null/未传 = 保留原值 */
+        qoderGlobalEnabled?: boolean;
+        /** Qoder 国际版入池白名单；null/未传 = 保留原值 */
+        qoderGlobalUids?: string[];
         /** Qoder 竞速对冲阈值毫秒（F-80-余 v2，0 = 关闭）；null/未传 = 保留原值 */
         qoderHedgeThresholdMs?: number;
         /** Qoder 会话粘性开关（F-80-余 v2）；null/未传 = 保留原值 */
@@ -687,6 +691,8 @@ export const api = {
         qoderStickyTtlSecs: wbFlags?.qoderStickyTtlSecs ?? null,
         wbUids: wbFlags?.wbUids ?? null,
         qoderEnabled: wbFlags?.qoderEnabled ?? null,
+        qoderGlobalEnabled: wbFlags?.qoderGlobalEnabled ?? null,
+        qoderGlobalUids: wbFlags?.qoderGlobalUids ?? null,
         qoderHedgeThresholdMs: wbFlags?.qoderHedgeThresholdMs ?? null,
         qoderStickyEnabled: wbFlags?.qoderStickyEnabled ?? null,
         qoderFlashFreeRate: wbFlags?.qoderFlashFreeRate ?? null,
@@ -1155,17 +1161,15 @@ export const api = {
         }),
       remove: (id: string) => invoke('qoder_groups_remove', { id }),
     },
-    /** PAT 手工导入（M1 最可靠凭证通道；qoder.com.cn/account/integrations 自建，pt- 前缀）。pat 后端必填 */
-    accountImportPat: (name: string | undefined, pat: string) =>
-      invoke<QoderAccountView>('qoder_account_import_pat', { name: name ?? null, pat }),
+    /** PAT 手工导入（M1 最可靠凭证通道；CN: qoder.com.cn / Global: qoder.com，pt- 前缀）。pat 后端必填 */
+    accountImportPat: (name: string | undefined, pat: string, region?: 'cn' | 'global') =>
+      invoke<QoderAccountView>('qoder_account_import_pat', { name: name ?? null, pat, region: region ?? null }),
     /** 单账号凭证续期（手动按钮，force 恒刷；成功返回续期后的最新账号视图） */
     accountRefreshToken: (accountId: string) =>
       invoke<QoderAccountView>('qoder_account_refresh_token', { accountId }),
-    /** OAuth 设备流登录（浏览器授权页 + deviceToken/poll 轮询；事件 qoder-oauth-progress/done）。
-     *  同步返回授权页链接：前端在点击手势内 window.open 自动打开（Web 化替代桌面 open_in_browser）。
-     *  compat=true = 兼容模式（授权 URL 不带 client_id）：官方 client_id 常量被
-     *  Qoder 轮换导致授权页「参数无效」时的降级链路；前端在授权超时后自动切换重试 */
-    oauthLogin: (compat?: boolean) => invoke<string>('qoder_oauth_login', { compat: compat ?? null }),
+    /** OAuth 设备流登录（浏览器授权页 + deviceToken/poll 轮询；事件 qoder-oauth-progress/done）。 */
+    oauthLogin: (compat?: boolean, region?: 'cn' | 'global') =>
+      invoke<string>('qoder_oauth_login', { compat: compat ?? null, region: region ?? null }),
     /** 取消进行中的 OAuth 轮询（弹框「取消授权」）：后端置标志后轮询线程自行发失败终态 */
     oauthCancel: () => invoke<void>('qoder_oauth_cancel'),
     settingsGet: () => invoke<QoderSettings>('qoder_settings_get'),

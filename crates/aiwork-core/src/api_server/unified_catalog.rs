@@ -461,6 +461,7 @@ pub fn unified_models_ex(
         TargetPool::Custom => true,
         // Qoder：开关 && 池健康（调用方未提供旗标时该源不参与聚合）
         TargetPool::Qoder => qoder.map_or(false, |(e, ok)| e && ok),
+        TargetPool::QoderGlobal => false,
         // CodeArts：开关 && 池健康（同 Qoder 口径，未提供旗标时不参与聚合）
         TargetPool::CodeArts => codearts.map_or(false, |(e, ok)| e && ok),
     };

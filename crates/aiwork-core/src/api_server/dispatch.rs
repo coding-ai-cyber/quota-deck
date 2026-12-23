@@ -63,6 +63,8 @@ pub enum TargetPool {
     Custom,
     /// Qoder 上游（p3-3，gateway.qoder.com.cn 推理网关；Qoder 目录命中即源）
     Qoder,
+    /// Qoder 国际版（qoder-global，api3/api2/api1.qoder.sh 独立池；Phase 1 仅显式前缀路由）
+    QoderGlobal,
     /// CodeArts 上游（华为云码道，snap-access 推理网关；AK/SK 签名请求，
     /// 目录命中即源；开关默认关，用户在资源调度页显式开启）
     CodeArts,
@@ -76,6 +78,7 @@ impl TargetPool {
             TargetPool::BuddyAi => "buddy-ai",
             TargetPool::Custom => "custom",
             TargetPool::Qoder => "qoder",
+            TargetPool::QoderGlobal => "qoder-global",
             TargetPool::CodeArts => "codearts",
         }
     }
@@ -86,6 +89,7 @@ impl TargetPool {
             "buddy" => Some(TargetPool::Buddy),
             "buddy-ai" => Some(TargetPool::BuddyAi),
             "qoder" => Some(TargetPool::Qoder),
+            "qoder-global" => Some(TargetPool::QoderGlobal),
             "codearts" => Some(TargetPool::CodeArts),
             // v3 拍板：custom 转正——前缀锁池（custom/xxx）与 per_model/priority
             // 写入 "custom" 随 parse 打通自然生效
@@ -459,6 +463,7 @@ impl ModelSources {
                 self.buddy.is_some() && (self.buddy_intl_only || self.buddy_in_both)
             }
             TargetPool::Qoder => self.qoder.is_some(),
+            TargetPool::QoderGlobal => false,
             TargetPool::CodeArts => self.codearts.is_some(),
             TargetPool::Custom => !self.custom.is_empty(),
         }
@@ -487,6 +492,7 @@ impl ModelSources {
                     && (self.buddy_intl_only || self.buddy_in_both)
             }
             TargetPool::Qoder => self.qoder.is_some() && qoder_enabled,
+            TargetPool::QoderGlobal => false,
             TargetPool::CodeArts => self.codearts.is_some() && codearts_enabled,
             // v3：custom 为真源判定（原恒 false 仅为匹配穷尽）——组非空即可候选，
             // 全熔断由 pool_health 拦截走 fallback
@@ -737,6 +743,43 @@ pub fn resolve_target(
         Some((pool, bare)) => (Some(pool), bare),
         None => (None, model),
     };
+    // Phase 1 国际版独立池（qoder-global/模型名 显式前缀直达）：不改变任何无前缀路由优先级。
+    if forced_pool == Some(TargetPool::QoderGlobal) {
+        if !state.qoder_global_enabled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(DispatchError::QoderDisabled);
+        }
+        let Some(entry) = qoder_upstream::resolve_strict(model, qoder_upstream::QoderRegion::Global) else {
+            return Err(DispatchError::NoHealthy(
+                TargetPool::QoderGlobal,
+                Some(format!("model {model} not in Qoder Global catalog")),
+            ));
+        };
+        let free = qoder_upstream::entry_is_free(&entry);
+        let allowed = key_id
+            .and_then(|id| super::api_keys::constraints_for(&state.data_dir, id))
+            .and_then(|k| k.pool_constraints("qoder-global"))
+            .and_then(|c| c.allowed);
+        if !state.qoder_global_pool.has_selectable_in(allowed.as_ref(), free) {
+            return Err(DispatchError::NoHealthy(
+                TargetPool::QoderGlobal,
+                Some("no healthy account in qoder-global pool".to_string()),
+            ));
+        }
+        let resolved = entry
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or(model)
+            .to_string();
+        return Ok(Resolved {
+            pool: TargetPool::QoderGlobal,
+            model: resolved,
+            effort_hint: None,
+            max_mode_hint: false,
+            fallback_from: None,
+            fallback_chain: Vec::new(),
+            degraded: None,
+        });
+    }
     // v3（P4）：⓪ custom 短路已移除——custom 为独立源，与前缀锁定解耦：
     // 源集合照常收集（下方 sources.custom 填充），前缀锁定只影响候选序
     //（custom/xxx = 单池候选直达；同名多源默认按统一调度规则、custom 尾部兜底）。
@@ -1521,6 +1564,7 @@ fn smart_pool_order(
             // buddy-ai：同目录倍率（R-9 同账号体系定价同构），积分快照取国际池
             TargetPool::BuddyAi => (buddy_ai_stats, buddy_rate),
             TargetPool::Qoder => (qoder_stats, qoder_rate),
+            TargetPool::QoderGlobal => ((None, 0.0), None),
             TargetPool::CodeArts => (codearts_stats, codearts_rate),
             // custom：到期 = i64::MAX 后置、倍率 = 组内最小 rate 正常参与、
             // 积分和 = f64::MIN（-total = f64::MAX，第三键后置）
@@ -1614,6 +1658,7 @@ fn pool_health(
             }
             Ok(())
         }
+        TargetPool::QoderGlobal => Err(FallbackReason::NoHealthyAccount),
         TargetPool::Qoder => {
             // 模型级冷却预检（审查修复，与 Buddy 同构）：排队/超限类错误后窗口
             // 内快速回退——多源交由后续池，单源在 resolve_target 显式 429
@@ -1726,6 +1771,7 @@ fn final_model_for(pool: TargetPool, sources: &ModelSources, request_model: &str
         TargetPool::Trae => sources.trae_final.0.clone(),
         // Qoder：目录归一化 id（去空白形态，执行路径据此 resolve 请求素材）
         TargetPool::Qoder => sources.qoder.clone().unwrap_or_default(),
+        TargetPool::QoderGlobal => request_model.to_string(),
         // CodeArts：目录归一化 model_id（执行路径据此 resolve 请求素材）
         TargetPool::CodeArts => sources.codearts.clone().unwrap_or_default(),
         TargetPool::Custom => request_model.to_string(),
@@ -1738,7 +1784,7 @@ fn effort_for(pool: TargetPool, sources: &ModelSources) -> Option<String> {
         // Trae：路由级 effort 提示同样随池携带（routes 层统一档位 → wire 转换下发）
         TargetPool::Trae => sources.trae_final.1.clone(),
         // Qoder：v1 无路由级 effort 通道（思考档位由执行路径按目录条目解析）
-        TargetPool::Qoder => None,
+        TargetPool::Qoder | TargetPool::QoderGlobal => None,
         // CodeArts：思考档位由执行路径按请求体注入（上游兼容 OpenAI reasoning_effort）
         TargetPool::CodeArts => None,
         TargetPool::Custom => None,
@@ -1750,7 +1796,7 @@ fn effort_for(pool: TargetPool, sources: &ModelSources) -> Option<String> {
 fn max_mode_for(pool: TargetPool, sources: &ModelSources) -> bool {
     match pool {
         TargetPool::Trae => sources.trae_final.2,
-        TargetPool::Buddy | TargetPool::BuddyAi | TargetPool::Custom | TargetPool::Qoder | TargetPool::CodeArts => false,
+        TargetPool::Buddy | TargetPool::BuddyAi | TargetPool::Custom | TargetPool::Qoder | TargetPool::QoderGlobal | TargetPool::CodeArts => false,
     }
 }
 
@@ -1783,7 +1829,7 @@ fn pool_sticky_ttl_secs(state: &ApiSharedState, pool: TargetPool) -> u64 {
         TargetPool::Trae | TargetPool::Custom => &state.trae_pool_sticky_ttl_secs,
         TargetPool::Buddy => &state.wb_pool_sticky_ttl_secs,
         TargetPool::BuddyAi => &state.buddy_ai_pool_sticky_ttl_secs,
-        TargetPool::Qoder => &state.qoder_pool_sticky_ttl_secs,
+        TargetPool::Qoder | TargetPool::QoderGlobal => &state.qoder_pool_sticky_ttl_secs,
         TargetPool::CodeArts => &state.codearts_pool_sticky_ttl_secs,
     };
     cell.load(std::sync::atomic::Ordering::Relaxed)
@@ -1915,6 +1961,8 @@ mod tests {
             // 的部署形态构造；Qoder 参与调度的行为由 qoder 启用态的专属测试覆盖
             qoder_pool: super::super::pool::ApiPool::new(),
             qoder_enabled: AtomicBool::new(false),
+            qoder_global_pool: super::super::pool::ApiPool::new(),
+            qoder_global_enabled: AtomicBool::new(false),
             qoder_identity: None,
             qoder_hedge_threshold_ms: std::sync::atomic::AtomicU64::new(0),
             qoder_sticky_enabled: AtomicBool::new(false),

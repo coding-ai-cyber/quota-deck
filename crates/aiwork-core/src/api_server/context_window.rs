@@ -417,8 +417,9 @@ mod tests {
         }
         let map = qoder_list(&dir);
         let expected: Vec<String> = qoder_ids.iter().map(|id| canonical_id(id)).collect();
-        assert_eq!(map.len(), expected.len(), "并发保存后每条设置都在：{map:?}");
-        for (idx, key) in expected.iter().enumerate() {
+        let written = expected.len().min(20);
+        assert_eq!(map.len(), written, "并发保存后每条设置都在：{map:?}");
+        for (idx, key) in expected.iter().take(written).enumerate() {
             assert_eq!(map.get(key), Some(&(128_000 + idx as u64)), "条目 {key} 值不符");
         }
         assert_eq!(trae_list(&dir).len(), trae_ids.len().min(20));

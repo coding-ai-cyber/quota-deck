@@ -119,6 +119,7 @@ export default function QoderAccounts() {
   const [filter, setFilter] = useState('all');
   // PAT 导入弹框
   const [showImport, setShowImport] = useState(false);
+  const [importRegion, setImportRegion] = useState<'cn' | 'global'>('cn');
   const [patName, setPatName] = useState('');
   const [patValue, setPatValue] = useState('');
   const [importing, setImporting] = useState(false);
@@ -363,7 +364,7 @@ export default function QoderAccounts() {
     setOauthUrl(null);
     setShowOauth(true);
     try {
-      const url = await api.qoder.oauthLogin(compat);
+      const url = await api.qoder.oauthLogin(compat, importRegion);
       // Web 化：桌面版 open_in_browser 的等价实现——命令同步返回授权页链接，
       // 在点击手势的 transient activation 窗口内 window.open 才不被浏览器弹窗拦截；
       // 被拦截或新标签被屏蔽时，弹框内仍展示链接可手动打开（progress 事件兜底）
@@ -412,7 +413,7 @@ export default function QoderAccounts() {
     }
     setImporting(true);
     try {
-      const v = await api.qoder.accountImportPat(patName.trim() || undefined, token);
+      const v = await api.qoder.accountImportPat(patName.trim() || undefined, token, importRegion);
       pushToast('success', `账号已导入：${v.nickname || v.id}`);
       closeImport();
       void refresh();
@@ -663,11 +664,21 @@ export default function QoderAccounts() {
             <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
+            <select
+              className="input h-9 w-auto py-1 text-xs"
+              aria-label="新账号区域"
+              value={importRegion}
+              onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
+              title="选择 OAuth 登录 / 导入 PAT 的账号区域"
+            >
+              <option value="cn">国内版</option>
+              <option value="global">国际版</option>
+            </select>
             <button
               className="btn-outline"
               disabled={oauthRunning}
               onClick={() => void startOauth()}
-              title="模拟客户端设备流：浏览器授权后自动获取 dt- 凭证入池"
+              title={`模拟客户端设备流：${importRegion === 'global' ? '国际版 qoder.com' : '国内版 qoder.cn'} 浏览器授权后自动获取 dt- 凭证入池`}
             >
               {oauthRunning ? <Loader2 size={15} className="animate-spin" /> : <Globe size={15} />} OAuth登录
             </button>
@@ -859,9 +870,12 @@ export default function QoderAccounts() {
                       {a.plan ? <span className="font-medium text-sky-600 dark:text-sky-400">{a.plan}</span> : <span className="text-slate-300 dark:text-zinc-600">—</span>}
                     </td>
                     <td className="px-4 py-3">
-                      <Badge tone={a.credential_source === 'pat' ? 'green' : 'slate'}>
-                        {a.credential_source || '—'}
-                      </Badge>
+                      <div className="flex items-center gap-1.5">
+                        <Badge tone={a.credential_source === 'pat' ? 'green' : 'slate'}>
+                          {a.credential_source || '—'}
+                        </Badge>
+                        {a.region === 'global' && <Badge tone="blue">国际</Badge>}
+                      </div>
                     </td>
                     <td className="px-4 py-3"><TokenBadge a={a} /></td>
                     <td className="px-4 py-3"><FingerprintBadge a={a} onOpen={setFpViewing} /></td>
@@ -1027,12 +1041,28 @@ export default function QoderAccounts() {
             <KeyRound size={14} className="mt-0.5 shrink-0" />
             <span>
               PAT 仅在创建页关闭前可见一次，请先在
-              <a href={PAT_URL} target="_blank" rel="noreferrer" className="mx-1 inline-flex items-center gap-0.5 underline">
-                qoder.com.cn/account/integrations <ExternalLink size={10} />
+              <a
+                href={importRegion === 'global' ? 'https://qoder.com/account/integrations' : PAT_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="mx-1 inline-flex items-center gap-0.5 underline"
+              >
+                {importRegion === 'global' ? 'qoder.com/account/integrations' : 'qoder.com.cn/account/integrations'} <ExternalLink size={10} />
               </a>
               创建后立即粘贴到下方。PAT 等同密码，仅存储在本机。
             </span>
           </div>
+          <label className="block text-sm">
+            <span className="mb-1 block text-xs text-slate-500">账号区域</span>
+            <select
+              className="input w-full"
+              value={importRegion}
+              onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
+            >
+              <option value="cn">国内版（qoder.com.cn）</option>
+              <option value="global">国际版（qoder.com / *.qoder.sh）</option>
+            </select>
+          </label>
           <label className="block text-sm">
             <span className="mb-1 block text-xs text-slate-500">备注名（可选）</span>
             <input

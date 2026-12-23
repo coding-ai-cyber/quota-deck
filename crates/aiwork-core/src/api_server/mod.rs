@@ -127,6 +127,10 @@ pub struct ApiSharedState {
     pub qoder_pool: ApiPool,
     /// Qoder 上游开关（api_pool.json.qoder_enabled；关闭时 Qoder 模型不参与路由）
     pub qoder_enabled: std::sync::atomic::AtomicBool,
+    /// Qoder 国际版（qoder-global）独立账号池，与 CN 池隔离
+    pub qoder_global_pool: ApiPool,
+    /// Qoder 国际版上游开关（默认 false，显式开启制）
+    pub qoder_global_enabled: std::sync::atomic::AtomicBool,
     /// Qoder 凭证解析回调（网关层无 AppState 引用，由启动方注入）：
     /// 入参账号 uid（token store 键），返回经 secure 回填与 effective 合并的
     /// 完整凭证（PAT 换 24h 作业令牌 / 刷新链路在闭包内走全防护）。
@@ -271,6 +275,8 @@ pub(crate) fn test_shared_state(data_dir: std::path::PathBuf) -> ApiSharedState 
         trae_enabled: std::sync::atomic::AtomicBool::new(true),
         qoder_pool: ApiPool::new(),
         qoder_enabled: std::sync::atomic::AtomicBool::new(true),
+        qoder_global_pool: ApiPool::new(),
+        qoder_global_enabled: std::sync::atomic::AtomicBool::new(false),
         qoder_identity: None,
         qoder_hedge_threshold_ms: std::sync::atomic::AtomicU64::new(0),
         qoder_sticky_enabled: std::sync::atomic::AtomicBool::new(false),
@@ -1295,6 +1301,8 @@ mod inflight_tests {
             trae_enabled: std::sync::atomic::AtomicBool::new(true),
             qoder_pool: pool::ApiPool::new(),
             qoder_enabled: std::sync::atomic::AtomicBool::new(true),
+            qoder_global_pool: pool::ApiPool::new(),
+            qoder_global_enabled: std::sync::atomic::AtomicBool::new(false),
             qoder_identity: None,
             qoder_hedge_threshold_ms: AtomicU64::new(0),
             qoder_sticky_enabled: std::sync::atomic::AtomicBool::new(false),

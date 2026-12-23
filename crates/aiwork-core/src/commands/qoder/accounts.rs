@@ -12,13 +12,21 @@ use serde_json::Value;
 use crate::fs_utils;
 use crate::state::AppState;
 
-use super::common::{account_id_of, load_pool, with_pool_mut, QoderAccount};
-use crate::tasks::qoder_common::{self, QoderCreds};
+use super::common::{account_id_of_region, load_pool, with_pool_mut, QoderAccount};
+use crate::tasks::qoder_common::{self, QoderCreds, QoderRegion};
+
+fn short_id_suffix(id: &str) -> &str {
+    let tail = id.rsplit(':').next().unwrap_or(id);
+    let tail = tail.strip_prefix("qd-").unwrap_or(tail);
+    let end = tail.len().min(6);
+    &tail[..end]
+}
 
 #[derive(Serialize, Clone)]
 pub struct QoderAccountView {
     pub id: String,
     pub uid: String,
+    pub region: QoderRegion,
     pub nickname: String,
     pub phone_masked: String,
     pub plan: String,
@@ -73,6 +81,7 @@ fn view_of(a: &QoderAccount, tokens: &Value, tags: Vec<String>) -> QoderAccountV
     QoderAccountView {
         id: a.id.clone(),
         uid: a.uid.clone(),
+        region: a.region,
         nickname: a.nickname.clone(),
         phone_masked: a.phone_masked.clone(),
         plan: a.plan.clone(),
@@ -210,46 +219,47 @@ pub fn qoder_account_import_pat(
     name: Option<String>,
     pat: String,
 ) -> Result<QoderAccountView, String> {
+    qoder_account_import_pat_for_region(state, name, pat, QoderRegion::Cn)
+}
+
+pub fn qoder_account_import_pat_for_region(
+    state: &AppState,
+    name: Option<String>,
+    pat: String,
+    region: QoderRegion,
+) -> Result<QoderAccountView, String> {
     let pat = pat.trim().to_string();
     if pat.is_empty() {
         return Err("PAT 不能为空".into());
     }
     if !pat.starts_with("pt-") && !pat.starts_with("jt-") {
-        return Err("凭证格式不识别：应为 qoder.com.cn/account/integrations 创建的 PAT（pt-）或客户端抓包获取的 job token（jt-）".into());
+        return Err("凭证格式不识别：应为 qoder.com(.cn)/account/integrations 创建的 PAT（pt-）或客户端抓包获取的 job token（jt-）".into());
     }
-    let id = account_id_of(&pat);
-    // 探测：fetch_userinfo/fetch_plan 为阻塞 ureq 网络请求（15s 超时），
-    // cmd_bridge 已在工作线程执行
+    let id = account_id_of_region(&pat, region);
     let agent = crate::tasks::http_agent(15);
     let creds = QoderCreds {
         access_token: pat.clone(),
         kind: "pat".into(),
+        region,
         ..Default::default()
     };
     let (uid, nickname) = qoder_common::fetch_userinfo(&agent, &creds);
-    // 套餐回填（R-7 抓包固化：GET /api/v2/user/plan → plan_tier_name，如 "Pro Trial"；失败容错）
     let (tier, _user_type, _end) = qoder_common::fetch_plan(&agent, &creds);
     let uid = uid.unwrap_or_default();
     let nickname = nickname.unwrap_or_default();
     let plan = tier.unwrap_or_default();
-    // 幂等入池：同 id 保留旧 uid/nickname（userinfo 失败时不覆盖既有信息）；持锁读-改-写（I09）
     let display = name
         .filter(|s| !s.trim().is_empty())
         .map(|s| s.trim().to_string());
-    // P2 审查修复：入池匹配补 uid 兜底（对齐 oauth import_device_creds / data_io
-    // merge_account 的 uid 优先语义）——同账号先经 OAuth 入池（token 派生
-    // id 不同）后再导入 PAT 时，uid 命中保留原 id，防同 uid 重复账号
     let id2 = id.clone();
     let effective_id = with_pool_mut(state, |accounts| {
         if let Some(a) = accounts
             .iter_mut()
-            .find(|a| a.id == id2 || (!uid.is_empty() && a.uid == uid))
+            .find(|a| a.id == id2 || (!uid.is_empty() && a.uid == uid && a.region == region))
         {
             if let Some(d) = display {
                 a.nickname = d;
             } else if a.nickname.is_empty() && !nickname.is_empty() {
-                // I13：显式传名仍覆盖；否则仅在池中昵称为空时补 userinfo 值，
-                // 防重复导入把用户改过的名覆盖回去（对照 ide_store.rs 守卫）
                 a.nickname = nickname.clone();
             }
             if a.uid.is_empty() && !uid.is_empty() {
@@ -258,15 +268,12 @@ pub fn qoder_account_import_pat(
             if !plan.is_empty() {
                 a.plan = plan.clone();
             }
-            // P2 审查修复：credential_source 保守更新——id 命中即同 token、凭证本体
-            // 未变，仅来源字段为空时回填；uid 兜底命中且派生 id 不同 = 换了新凭证
-            // （OAuth → PAT），徽标随之更新（对齐 oauth.rs 同款判据）
             if a.credential_source.is_empty() || a.id != id2 {
                 a.credential_source = "pat".into();
             }
+            a.region = region;
             a.needs_relogin = false;
             a.relogin_reason = String::new();
-            // 指纹回填（幂等：已有稳定绑定不覆盖，§5.10）
             if a.device_profile.is_none() {
                 a.device_profile = Some(crate::tasks::qoder_device::QoderDeviceProfile::generate());
             }
@@ -275,28 +282,25 @@ pub fn qoder_account_import_pat(
             accounts.push(QoderAccount {
                 id: id2.clone(),
                 uid: uid.clone(),
+                region,
                 nickname: display
                     .or_else(|| if nickname.is_empty() { None } else { Some(nickname.clone()) })
-                    .unwrap_or_else(|| format!("Qoder {}", &id2[3..9])),
+                    .unwrap_or_else(|| format!("Qoder {}", short_id_suffix(&id2))),
                 plan,
                 credential_source: "pat".into(),
-                // 入池即生成稳定指纹（§5.10：一次生成永不轮换）
                 device_profile: Some(crate::tasks::qoder_device::QoderDeviceProfile::generate()),
                 ..Default::default()
             });
             Ok(id2.clone())
         }
     })?;
-    // 凭证入 token store（M1 单源）。
-    // jt- 前缀（审查 L-jt）：同时写入 pat 字段——ensure_fresh 的 PAT 重换通道以
-    // has_pat（pat 字段非空）触发，仅落 access_token 时 jt- 走不进重换路径，
-    // 24h 过期后直接 refresh_failed 需手工重导
     let creds = QoderCreds {
         pat: pat.clone(),
         access_token: pat,
         kind: "pat".into(),
         uid: uid.clone(),
         nickname: nickname.clone(),
+        region,
         ..Default::default()
     };
     // 凭证按生效 id 落库（uid 兜底命中时为池内既有 id），与池条目对齐——

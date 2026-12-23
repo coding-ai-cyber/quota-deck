@@ -30,10 +30,17 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::qoder_common::{self, QoderCreds};
+use super::qoder_upstream::QoderRegion;
 use crate::fs_utils;
 
 /// 授权页基址（需求方实测样例：qoder.cn/device/selectAccounts）
 pub const DEVICE_AUTH_BASE: &str = "https://qoder.cn/device/selectAccounts";
+/// 国际版授权页基址（对齐 qoder2api-hub：qoder.com/device/selectAccounts，无 redirect_uri）
+pub const GLOBAL_DEVICE_AUTH_BASE: &str = "https://qoder.com/device/selectAccounts";
+/// 国际版授权 client_id（对齐 qoder2api-hub 实测常量）
+pub const GLOBAL_DEVICE_AUTH_CLIENT_ID: &str = "e883ade2-e6e3-4d6d-adf7-f92ceff5fdcb";
+/// 国际版 poll UA（对齐 qoder2api-hub）
+pub const GLOBAL_POLL_USER_AGENT: &str = "QoderWork";
 
 /// SSO 登录页基址（issue #140 修复 2026-10-24，port main aa4ec5a）：设备授权页
 /// 自构 SSO 跳转时向 oauth_callback 写入显式 `:443` 端口，被 SSO 端点回调白名单
@@ -58,9 +65,11 @@ pub struct DeviceFlow {
     /// 会话标识（仅入授权页 URL 与测试断言；M2 MITM 透传时复用）
     #[allow(dead_code)]
     pub machine_id: String,
-    /// 兼容模式（None）时不携带：社区实现（10router/cockpit-tools）验证可正常授权
+    /// 授权页 client_id（官方注册常量）
     #[allow(dead_code)]
     pub client_id: Option<String>,
+    /// 所属区域（默认 CN；Global 走 openapi.qoder.sh / qoder.com）
+    pub region: QoderRegion,
     /// SSO 登录页完整 URL（oauth_callback 指向设备授权页，challenge = BASE64URL(SHA256(verifier))，S256）
     pub auth_url: String,
 }
@@ -68,44 +77,50 @@ pub struct DeviceFlow {
 impl DeviceFlow {
     /// 常规模式：携带官方注册固定 client_id（与真实客户端跳转逐字一致）
     pub fn new() -> Self {
-        Self::build(true)
+        Self::build(true, QoderRegion::Cn)
     }
 
-    /// 兼容模式：不带 client_id（2026-10-02 审查预案落地）——官方常量一旦被
-    /// Qoder 轮换导致授权页「参数无效」，改用本模式即可恢复（前端在授权超时后
-    /// 自动切换到本模式重试）。
+    /// 兼容模式：不带 client_id（2026-10-02 审查预案落地）
     pub fn new_compat() -> Self {
-        Self::build(false)
+        Self::build(false, QoderRegion::Cn)
     }
 
-    fn build(with_client_id: bool) -> Self {
-        // verifier：双 uuid v4 拼接 = 64 hex 字符（抓包样本同为 64 字符长度量级）
+    /// 按区域构建设备流（Global 不带 redirect_uri，nonce 为 32 位无连字符 hex）
+    pub fn new_for_region(region: QoderRegion, with_client_id: bool) -> Self {
+        Self::build(with_client_id, region)
+    }
+
+    fn build(with_client_id: bool, region: QoderRegion) -> Self {
         let verifier = format!(
             "{}{}",
             uuid::Uuid::new_v4().simple(),
             uuid::Uuid::new_v4().simple()
         );
-        let nonce = uuid::Uuid::new_v4().to_string();
         let machine_id = uuid::Uuid::new_v4().to_string();
-        // client_id：官方注册固定常量（随机生成会被授权页判「参数无效」）
-        let client_id = with_client_id.then(|| DEVICE_AUTH_CLIENT_ID.to_string());
-        // challenge：BASE64URL_NO_PAD(SHA256(verifier))（PKCE S256）
         let digest = Sha256::digest(verifier.as_bytes());
         let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest);
-        // 设备授权页完整 URL（不再直接打开——issue #140：该页自构 SSO 跳转时向
-        // oauth_callback 写入显式 :443 端口，被 SSO 回调白名单拒绝 → 400）。
-        // directLogin=true 单个出现，模拟授权页自身生成的回调形态（去 :443 后
-        // 实测 200；2026-10-02「参数无效」系重复参数所致，单个安全）。
+        if region == QoderRegion::Global {
+            let nonce = uuid::Uuid::new_v4().simple().to_string();
+            let client_id = with_client_id.then(|| GLOBAL_DEVICE_AUTH_CLIENT_ID.to_string());
+            let mut auth_url = format!(
+                "{GLOBAL_DEVICE_AUTH_BASE}?challenge={challenge}&challenge_method=S256&nonce={nonce}&machine_id={machine_id}"
+            );
+            if let Some(cid) = &client_id {
+                auth_url.push_str(&format!("&client_id={cid}"));
+            }
+            return Self { nonce, verifier, machine_id, client_id, region, auth_url };
+        }
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let client_id = with_client_id.then(|| DEVICE_AUTH_CLIENT_ID.to_string());
         let mut device_url = format!(
             "{DEVICE_AUTH_BASE}?challenge={challenge}&challenge_method=S256&nonce={nonce}&machine_id={machine_id}&directLogin=true"
         );
         if let Some(cid) = &client_id {
             device_url.push_str(&format!("&client_id={cid}"));
         }
-        // 直连 SSO 登录页，oauth_callback 全量百分号编码（跳过授权页损坏的重定向）
         let auth_url =
             format!("{SSO_LOGIN_BASE}?oauth_callback={}", urlencoding::encode(&device_url));
-        Self { nonce, verifier, machine_id, client_id, auth_url }
+        Self { nonce, verifier, machine_id, client_id, region, auth_url }
     }
 }
 
@@ -117,27 +132,40 @@ impl Default for DeviceFlow {
 
 /// 单次轮询：GET /api/v1/deviceToken/poll（无 Authorization 头，与客户端一致）。
 /// 返回 (http_status, parsed)；status=0 网络不可达。
-pub fn poll_once(agent: &ureq::Agent, flow: &DeviceFlow) -> (u16, Option<Value>) {
-    let url = format!(
+pub fn poll_url_for(flow: &DeviceFlow) -> String {
+    format!(
         "{}/api/v1/deviceToken/poll?nonce={}&verifier={}&challenge_method=S256",
-        qoder_common::OPEN_API_BASE,
+        qoder_common::openapi_base_for(flow.region),
         flow.nonce,
         urlencoding::encode(&flow.verifier)
-    );
+    )
+}
+
+pub fn poll_once(agent: &ureq::Agent, flow: &DeviceFlow) -> (u16, Option<Value>) {
+    let url = poll_url_for(flow);
+    let ua = if flow.region == QoderRegion::Global {
+        GLOBAL_POLL_USER_AGENT
+    } else {
+        qoder_common::CLIENT_USER_AGENT
+    };
     let headers = vec![
-        ("User-Agent".to_string(), qoder_common::CLIENT_USER_AGENT.to_string()),
+        ("User-Agent".to_string(), ua.to_string()),
         ("Accept".to_string(), "application/json".to_string()),
     ];
     let (status, parsed, _raw) = qoder_common::get_json(agent, &url, &headers);
     (status, parsed)
 }
 
-/// 轮询成功响应 → (凭证, uid)。宽容解析：token/accessToken 候选，
-/// expires_in 毫秒级归一（2591999999 ≈ 30d）。
-/// nonce 回验（审查 L-防会话混淆）：响应 nonce 与本会话 flow.nonce 必须一致——
-/// poll 端点按 nonce 定位授权会话，响应携带其他会话的 token 即为异常（结构变更/
-/// 中间人替换），一律拒绝。同时解析 refresh_token_expires_in 落库（≈360d，审查 L-RT）。
+/// 轮询成功响应 → (凭证, uid)。保留地区标记（CN 默认）。
 pub fn parse_poll_success(body: &Value, expected_nonce: &str) -> Option<(QoderCreds, String)> {
+    parse_poll_success_for_region(body, expected_nonce, QoderRegion::Cn)
+}
+
+pub fn parse_poll_success_for_region(
+    body: &Value,
+    expected_nonce: &str,
+    region: QoderRegion,
+) -> Option<(QoderCreds, String)> {
     let resp_nonce = fs_utils::dig(body, &["nonce"])
         .and_then(Value::as_str)
         .unwrap_or("");
@@ -181,6 +209,7 @@ pub fn parse_poll_success(body: &Value, expected_nonce: &str) -> Option<(QoderCr
             refresh_expires_at_ms,
             kind: "client".into(),
             uid: uid.clone(),
+            region,
             ..Default::default()
         },
         uid,
@@ -286,5 +315,25 @@ mod tests {
         .unwrap();
         assert!(parse_poll_success(&body, "session-a").is_some());
         assert!(parse_poll_success(&body, "session-b").is_none(), "nonce 不匹配必须拒绝");
+    }
+
+    #[test]
+    fn global_device_flow_shape_and_poll_url() {
+        let flow = DeviceFlow::new_for_region(QoderRegion::Global, true);
+        assert_eq!(flow.region, QoderRegion::Global);
+        assert_eq!(flow.nonce.len(), 32);
+        assert!(!flow.nonce.contains('-'));
+        assert!(flow.auth_url.starts_with(GLOBAL_DEVICE_AUTH_BASE));
+        assert!(flow.auth_url.contains(&format!("client_id={GLOBAL_DEVICE_AUTH_CLIENT_ID}")));
+        assert!(!flow.auth_url.contains("redirect_uri="));
+        assert!(poll_url_for(&flow).starts_with("https://openapi.qoder.sh/api/v1/deviceToken/poll?"));
+
+        let body: Value = serde_json::from_str(&format!(
+            r#"{{"token":"dt-g","user_id":"ug","nonce":"{}","expires_in":2591999999}}"#,
+            flow.nonce
+        ))
+        .unwrap();
+        let (creds, _) = parse_poll_success_for_region(&body, &flow.nonce, QoderRegion::Global).unwrap();
+        assert_eq!(creds.region, QoderRegion::Global);
     }
 }

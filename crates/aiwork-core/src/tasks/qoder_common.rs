@@ -21,20 +21,50 @@ use sha2::{Digest, Sha256};
 
 use crate::fs_utils;
 use crate::state::AppState;
+pub use super::qoder_upstream::QoderRegion;
 
 /// OpenAPI 基址（CN 域；端点常量集中可改，R-7 主备域探测位预留）
 pub const OPEN_API_BASE: &str = "https://openapi.qoder.com.cn";
+/// OpenAPI 基址（Global 国际域；对齐 qoder2api-hub）
+pub const GLOBAL_OPEN_API_BASE: &str = "https://openapi.qoder.sh";
+/// 国际版活动备选基址（Phase 2 备用）
+#[allow(dead_code)]
+pub const GLOBAL_CENTER_API_BASE: &str = "https://center.qoder.sh";
 
 /// 官网 Web 域（R-11 抓包 2026-10-04：账户页 `/api/v2/me/usages/big_model_credits`
 /// 端点在此域，Bearer 鉴权与 openapi 同源；openapi 主机无该路由——实测 alb 503）
 pub const WEB_BASE: &str = "https://qoder.cn";
+/// 官网 Web 域（Global 国际域）
+pub const GLOBAL_WEB_BASE: &str = "https://qoder.com";
 
 /// `Cosy-ClientType` 真实值（R-4 已闭合：2026-09-27 抓包实测主进程恒带 `cosy-clienttype: 10`）
 pub const COSY_CLIENT_TYPE: &str = "10";
 
-/// 客户端 UA 对齐（R-4 抓包实测：主进程 API 请求 UA 为 "Qoder"；渲染进程为
-/// Electron 完整 UA `...QoderCN/0.4.2 Chrome/150... Electron/43.1.1...`）
+/// 客户端 UA 对齐（R-4 抓包实测：主进程 API 请求 UA 为 "Qoder"）
 pub const CLIENT_USER_AGENT: &str = "Qoder";
+/// 国际版客户端 UA（对齐 qoder2api-hub）
+pub const GLOBAL_CLIENT_USER_AGENT: &str = "Qoder/1.1.75";
+
+pub fn openapi_base_for(region: QoderRegion) -> &'static str {
+    match region {
+        QoderRegion::Global => GLOBAL_OPEN_API_BASE,
+        QoderRegion::Cn => OPEN_API_BASE,
+    }
+}
+
+pub fn web_base_for(region: QoderRegion) -> &'static str {
+    match region {
+        QoderRegion::Global => GLOBAL_WEB_BASE,
+        QoderRegion::Cn => WEB_BASE,
+    }
+}
+
+pub fn client_ua_for(region: QoderRegion) -> &'static str {
+    match region {
+        QoderRegion::Global => GLOBAL_CLIENT_USER_AGENT,
+        QoderRegion::Cn => CLIENT_USER_AGENT,
+    }
+}
 
 /// 客户端 openapi 域 Cosy 协议版本（移植 main@448092a：proxy 抓包 2026-10-07 12:35
 /// 客户端 0.4.3 实测 `cosy-version: 0.4.3`）。注意与 qoder_sign::GATEWAY_COSY_VERSION
@@ -77,6 +107,9 @@ pub struct QoderCreds {
     pub machine_id: String,
     #[serde(default)]
     pub machine_token: String,
+    /// 账号所属地区（默认 CN，兼容旧库缺失字段）
+    #[serde(default)]
+    pub region: QoderRegion,
 }
 
 // 手写脱敏 Debug（derive(Debug) 会把 access_token/refresh_token/pat/machine_token
@@ -95,6 +128,7 @@ impl std::fmt::Debug for QoderCreds {
             .field("refresh_expires_at_ms", &self.refresh_expires_at_ms)
             .field("machine_id", &self.machine_id)
             .field("machine_token", &mask(&self.machine_token))
+            .field("region", &self.region)
             .finish()
     }
 }
@@ -146,6 +180,14 @@ pub fn creds_of(source: &Value) -> QoderCreds {
         .and_then(clamp_expires_at),
         machine_id: s_of(fs_utils::dig(source, &["machine_id", "machineId", "cosy_machine_id"])),
         machine_token: s_of(fs_utils::dig(source, &["machine_token", "machineToken", "cosy_machine_token"])),
+        region: parse_region(fs_utils::dig(source, &["region"]).and_then(Value::as_str)),
+    }
+}
+
+pub fn parse_region(raw: Option<&str>) -> QoderRegion {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("global") | Some("intl") => QoderRegion::Global,
+        _ => QoderRegion::Cn,
     }
 }
 
@@ -547,7 +589,7 @@ pub fn build_auth_headers(creds: &QoderCreds) -> Vec<(String, String)> {
             format!("Bearer {}", creds.access_token),
         ),
         ("Cosy-ClientType".to_string(), COSY_CLIENT_TYPE.to_string()),
-        ("User-Agent".to_string(), CLIENT_USER_AGENT.to_string()),
+        ("User-Agent".to_string(), client_ua_for(creds.region).to_string()),
         ("Content-Type".to_string(), "application/json".to_string()),
     ];
     // 设备指纹头原样携带（注入发生在 effective_creds 合并层，§5.10）
@@ -614,8 +656,21 @@ pub(crate) fn classify_refresh_status(status: u16) -> RefreshFail {
 /// 两端点同在 openapi 主机、无 COSY 签名、body 均为 snake_case。
 /// 按「前缀」而非「有无 PAT」分派：PAT 与设备刷新令牌可并存于同一账号，按存在性
 /// 分派会让 PAT 劫持设备刷新，导致 COSY 身份与记录 machineId 错位（上游实测教训）。
+#[allow(dead_code)]
 pub(crate) fn refresh_endpoint_for(refresh_token: &str) -> &'static str {
-    if refresh_token.starts_with("jrt-") {
+    refresh_endpoint_for_region(refresh_token, QoderRegion::Cn)
+}
+
+/// Global 对齐 qoder2api-hub：`drt-` → deviceToken/refresh，其余 → jobToken/refresh；
+/// CN 保持现有口径：`jrt-` → jobToken/refresh，其余 → deviceToken/refresh。
+pub(crate) fn refresh_endpoint_for_region(refresh_token: &str, region: QoderRegion) -> &'static str {
+    if region == QoderRegion::Global {
+        if refresh_token.starts_with("drt-") {
+            "/api/v1/deviceToken/refresh"
+        } else {
+            "/api/v1/jobToken/refresh"
+        }
+    } else if refresh_token.starts_with("jrt-") {
         "/api/v1/jobToken/refresh"
     } else {
         "/api/v1/deviceToken/refresh"
@@ -644,7 +699,11 @@ pub fn refresh_token_once_ex(
     // 刷新端点不带 Authorization（下方 retain 移除；鉴权完全靠 body 中的 refresh_token）+ Cosy 头
     let mut h = build_auth_headers(creds);
     h.retain(|(k, _)| k != "Authorization");
-    let url = format!("{OPEN_API_BASE}{}", refresh_endpoint_for(&creds.refresh_token));
+    let url = format!(
+        "{}{}",
+        openapi_base_for(creds.region),
+        refresh_endpoint_for_region(&creds.refresh_token, creds.region)
+    );
     let (status, body) = post_json(
         agent,
         &url,
@@ -736,7 +795,7 @@ fn apply_refresh_response(out: &mut QoderCreds, body: &serde_json::Value, now_ms
 /// （R-13 侦察注：设计文档 L553 写 GET，但实现一直以 POST 在用且未被证伪——
 /// 端点真实方法未实测，若后续发现 404/405 再切 get_json。）
 pub fn fetch_userinfo(agent: &ureq::Agent, creds: &QoderCreds) -> (Option<String>, Option<String>) {
-    let url = format!("{OPEN_API_BASE}/api/v1/userinfo");
+    let url = format!("{}/api/v1/userinfo", openapi_base_for(creds.region));
     let (status, body) = post_json(agent, &url, &build_auth_headers(creds), &serde_json::json!({}));
     if status != 200 {
         return (None, None);
@@ -793,7 +852,7 @@ pub fn need_plan_fetch(row_ok: bool, stored_plan: &str) -> bool {
 /// 实测响应：{"user_type":"personal_professional_trial","plan_tier_name":"Pro Trial",
 ///           "is_personal_version":true,"is_paid_plan":false,...,"end_date":1791673619906}
 pub fn fetch_plan(agent: &ureq::Agent, creds: &QoderCreds) -> (Option<String>, Option<String>, Option<i64>) {
-    let url = format!("{OPEN_API_BASE}/api/v2/user/plan");
+    let url = format!("{}/api/v2/user/plan", openapi_base_for(creds.region));
     let (status, body, _raw) = get_json(agent, &url, &build_auth_headers(creds));
     if status != 200 {
         return (None, None, None);
@@ -891,21 +950,40 @@ pub fn exchange_job_token(
     pat: &str,
     data_dir: &std::path::Path,
 ) -> Result<QoderCreds, JobExchangeFail> {
-    let attempts = job_token_attempts(pat);
-    // 首通道（已证实 R-6 路径）状态码决定失败分类；None = 首通道未产生 HTTP 状态
-    //（理论不可达——attempts 非空），按暂态兜底保守处理
+    exchange_job_token_for_region(agent, pat, QoderRegion::Cn, data_dir)
+}
+
+pub fn exchange_job_token_for_region(
+    agent: &ureq::Agent,
+    pat: &str,
+    region: QoderRegion,
+    data_dir: &std::path::Path,
+) -> Result<QoderCreds, JobExchangeFail> {
+    let global_attempts = [(
+        "/api/v1/jobToken/exchange",
+        serde_json::json!({ "personal_token": pat }),
+        "global-exchange",
+    )];
+    let cn_attempts = job_token_attempts(pat);
+    let attempts: &[(&'static str, Value, &'static str)] = if region == QoderRegion::Global {
+        &global_attempts
+    } else {
+        &cn_attempts
+    };
+    let openapi = openapi_base_for(region);
+    let ua = client_ua_for(region);
     let mut first_status: Option<u16> = None;
     for (i, (path, body, tag)) in attempts.iter().enumerate() {
         let path = *path;
         let tag = *tag;
-        let url = format!("{OPEN_API_BASE}{path}");
+        let url = format!("{openapi}{path}");
         let headers = vec![
             ("Authorization".to_string(), format!("Bearer {pat}")),
             ("Cosy-ClientType".to_string(), COSY_CLIENT_TYPE.to_string()),
-            ("User-Agent".to_string(), CLIENT_USER_AGENT.to_string()),
+            ("User-Agent".to_string(), ua.to_string()),
             ("Content-Type".to_string(), "application/json".to_string()),
         ];
-        let (status, resp) = post_json(agent, &url, &headers, &body);
+        let (status, resp) = post_json(agent, &url, &headers, body);
         if i == 0 {
             first_status = Some(status);
         }
@@ -928,11 +1006,11 @@ pub fn exchange_job_token(
                         expires_at_ms,
                         kind: "pat".into(),
                         pat: pat.to_string(),
+                        region,
                         ..Default::default()
                     });
                 }
             }
-            // 200 但无令牌字段：视为该形态不匹配，继续下一通道
             fs_utils::app_log(data_dir, &format!("qoder jobToken 通道 {tag} 返回 200 但缺少令牌字段"));
         } else if status != 0 {
             fs_utils::app_log(data_dir, &format!("qoder jobToken 通道 {tag} → HTTP {status}"));
@@ -944,8 +1022,6 @@ pub fn exchange_job_token(
         data_dir,
         &format!("qoder PAT→作业令牌全部通道失败（首通道 HTTP {}）：PAT 可能无效/已吊销，或换取端点对 PAT 另有要求", first_status.unwrap_or(0)),
     );
-    // 分类（见函数头）：首通道 0/5xx = 暂态；4xx = PAT 被拒；200-but-malformed
-    // 走完全部通道（接口结构变化）重试同样无解，保守归 Rejected
     let st = first_status.unwrap_or(0);
     if st == 0 || st >= 500 {
         Err(JobExchangeFail::Transient)
@@ -1047,7 +1123,7 @@ pub fn ensure_fresh(
         } else {
             creds.pat.clone()
         };
-        return match exchange_job_token(agent, &pat, &state.data_dir) {
+        return match exchange_job_token_for_region(agent, &pat, creds.region, &state.data_dir) {
             Ok(new) => {
                 // 落库失败不能静默：否则新作业令牌只存活本轮，下轮仍走 PAT 重换
                 if let Err(e) = save_token_store(state, acct_id, &new) {
@@ -1280,11 +1356,19 @@ pub fn mark_needs_relogin(state: &AppState, acct_id: &str, reason: &str) {
 
 /// 稳定账号 id：同 token 稳定同 id（防换发 token 重复入池）
 pub fn account_id_of(token: &str) -> String {
+    account_id_of_region(token, QoderRegion::Cn)
+}
+
+/// 按区域生成稳定账号 id：CN 保持 `qd-<12hex>`，Global 为 `qoder-global:<12hex>`。
+pub fn account_id_of_region(token: &str, region: QoderRegion) -> String {
     let mut h = Sha256::new();
     h.update(token.as_bytes());
     let digest = h.finalize();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    format!("qd-{}", &hex[..12])
+    match region {
+        QoderRegion::Global => format!("qoder-global:{}", &hex[..12]),
+        QoderRegion::Cn => format!("qd-{}", &hex[..12]),
+    }
 }
 
 // ── 跨进程互斥（审查 P1：schtasks CLI 与应用内调度器同刻双进程）──────────────
@@ -2150,5 +2234,21 @@ mod tests {
             }
             Err(e) => panic!("NET-ERR: {e}"),
         }
+    }
+
+    #[test]
+    fn region_helpers_and_refresh_endpoint_routing() {
+        assert_eq!(openapi_base_for(QoderRegion::Global), "https://openapi.qoder.sh");
+        assert_eq!(openapi_base_for(QoderRegion::Cn), "https://openapi.qoder.com.cn");
+        assert_eq!(web_base_for(QoderRegion::Global), "https://qoder.com");
+        assert_eq!(client_ua_for(QoderRegion::Global), "Qoder/1.1.75");
+        assert_eq!(refresh_endpoint_for_region("drt-123", QoderRegion::Global), "/api/v1/deviceToken/refresh");
+        assert_eq!(refresh_endpoint_for_region("jrt-123", QoderRegion::Global), "/api/v1/jobToken/refresh");
+        assert_eq!(refresh_endpoint_for_region("rt-123", QoderRegion::Global), "/api/v1/jobToken/refresh");
+        assert_eq!(refresh_endpoint_for_region("rt-123", QoderRegion::Cn), "/api/v1/deviceToken/refresh");
+        assert!(account_id_of_region("tok", QoderRegion::Global).starts_with("qoder-global:"));
+        assert!(account_id_of_region("tok", QoderRegion::Cn).starts_with("qd-"));
+        assert_eq!(creds_of(&serde_json::json!({"access_token": "x"})).region, QoderRegion::Cn);
+        assert_eq!(creds_of(&serde_json::json!({"access_token": "x", "region": "global"})).region, QoderRegion::Global);
     }
 }

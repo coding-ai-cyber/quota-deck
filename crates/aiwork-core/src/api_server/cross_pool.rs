@@ -99,9 +99,14 @@ pub fn continue_stream_on_next_pool(
                 );
                 return true;
             }
-            TargetPool::Qoder => {
+            TargetPool::Qoder | TargetPool::QoderGlobal => {
                 log_cross_pool(shared, from, cand);
-                super::qoder_route::run_qoder_stream(
+                let region = if cand.pool == TargetPool::QoderGlobal {
+                    crate::tasks::qoder_upstream::QoderRegion::Global
+                } else {
+                    crate::tasks::qoder_upstream::QoderRegion::Cn
+                };
+                super::qoder_route::run_qoder_stream_for_region(
                     shared,
                     body_vec,
                     &cand.model,
@@ -113,6 +118,7 @@ pub fn continue_stream_on_next_pool(
                     guard,
                     encoded,
                     rest,
+                    region,
                 );
                 return true;
             }

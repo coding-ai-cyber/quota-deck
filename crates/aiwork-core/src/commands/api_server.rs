@@ -188,6 +188,8 @@ fn merge_pool_set(
         wb_enabled_uids,
         qoder_enabled: qoder_enabled.unwrap_or(existing.qoder_enabled),
         qoder_enabled_uids: qoder_uids.unwrap_or_else(|| existing.qoder_enabled_uids.clone()),
+        qoder_global_enabled: existing.qoder_global_enabled,
+        qoder_global_enabled_uids: existing.qoder_global_enabled_uids.clone(),
         qoder_hedge_threshold_ms: qoder_hedge_threshold_ms
             .unwrap_or(existing.qoder_hedge_threshold_ms),
         qoder_sticky_enabled: qoder_sticky_enabled.unwrap_or(existing.qoder_sticky_enabled),
@@ -333,6 +335,8 @@ pub fn pool_set(
     qoder_reserve_credits: Option<f64>,
     buddy_ai_reserve_credits: Option<f64>,
     codearts_reserve_credits: Option<f64>,
+    qoder_global_enabled: Option<bool>,
+    qoder_global_uids: Option<Vec<String>>,
 ) -> Result<(), String> {
     // 读-改-写互斥（审查 B1）：整文档覆盖写，防与其他写点并发时旧副本覆盖丢更新
     let _pool_cfg = crate::api_server::runtime::api_pool_cfg_lock();
@@ -389,6 +393,12 @@ pub fn pool_set(
     }
     if let Some(v) = qoder_tag_ids {
         pool_file.qoder_tag_ids = v;
+    }
+    if let Some(v) = qoder_global_enabled {
+        pool_file.qoder_global_enabled = v;
+    }
+    if let Some(v) = qoder_global_uids {
+        pool_file.qoder_global_enabled_uids = v;
     }
     // buddy-ai 开关在 merge 后追加应用（对齐 tag_ids 先例：merge_pool_set 纯函数
     // 签名不动，存量单测零改动）；运行中热应用到 AtomicBool
@@ -464,6 +474,9 @@ pub fn pool_set(
         shared.qoder_pool.set_strategy(
             crate::api_server::pool::PoolStrategy::resolve_qoder(&pool_file.strategy, &pool_file.qoder_strategy),
         );
+        shared.qoder_global_pool.set_strategy(
+            crate::api_server::pool::PoolStrategy::resolve_qoder(&pool_file.strategy, &pool_file.qoder_strategy),
+        );
         // buddy-ai 池策略热应用（空 = 跟随 Trae 池，与 Qoder 池同语义——
         // wb_strategy 已改公平轮转专属默认，不在此列）
         shared.buddy_ai_pool.set_strategy(
@@ -482,6 +495,9 @@ pub fn pool_set(
             .set_concurrency_limit(pool_file.wb_account_concurrency_limit);
         shared
             .qoder_pool
+            .set_concurrency_limit(pool_file.qoder_account_concurrency_limit);
+        shared
+            .qoder_global_pool
             .set_concurrency_limit(pool_file.qoder_account_concurrency_limit);
         shared
             .trae_sticky
@@ -563,6 +579,10 @@ pub fn pool_set(
         shared
             .qoder_enabled
             .store(pool_file.qoder_enabled, std::sync::atomic::Ordering::Relaxed);
+        shared.qoder_global_enabled.store(
+            pool_file.qoder_global_enabled,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         shared.qoder_hedge_threshold_ms.store(
             pool_file.qoder_hedge_threshold_ms,
             std::sync::atomic::Ordering::Relaxed,

@@ -50,6 +50,14 @@ use crate::tasks::qoder_sign::{self, CosyIdentity};
 pub const QODER_CHAT_URL: &str = "https://gateway.qoder.com.cn/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1";
 /// 对话上游 host（传输错误文案用）
 pub const QODER_CHAT_HOST: &str = "https://gateway.qoder.com.cn";
+/// 国际版对话路径与查询串（与 CN 同路径）
+const QODER_CHAT_PATH_QUERY: &str = "/algo/api/v2/service/pro/sse/agent_chat_generation?FetchKeys=llm_model_result&AgentId=agent_common&Encode=1";
+/// 国际版候选推理主机（对齐 qoder2api-hub：api3 主，传输错误切 api2 / api1）
+pub const QODER_GLOBAL_CHAT_HOSTS: &[&str] = &[
+    "https://api3.qoder.sh",
+    "https://api2.qoder.sh",
+    "https://api1.qoder.sh",
+];
 
 /// Qoder SSE Agent：连接 10s / 写 30s / 空闲读 300s（对齐 wb_agent）。
 /// 进程级共享（审查 P2：原每请求新建 Agent，连接池配置随临时实例丢弃，
@@ -76,9 +84,11 @@ pub type UpstreamErr = (u16, String, Option<u64>);
 // ==================== ① 模型目录 ====================
 
 /// Qoder 账号地区（国际版 / 中国版：两边目录不是同一份，缓存与解析按区分开）
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum QoderRegion {
     Global,
+    #[default]
     Cn,
 }
 
@@ -164,10 +174,14 @@ fn fallback(region: QoderRegion) -> Vec<Value> {
         // ⚠️ Global 表快照基准 2026-10-01（与 CN 表不同步：CN 已对齐 2026-11-27
         // 实抓换名/调价——Qwen4-Max/Kimi-K3.1-Pro/MiniMax-M3.1-Flash 等；Global
         // 未重抓，同名 key 大概率同批漂移，重抓后须同样更新本表，见下方 CN 注释）
-        ("Qwen3.8-Flash", "qfmodel", true, true, &["low", "medium", "xhigh"], true, true, "0.08"),
+        ("Qwen3.8-Flash", "qfmodel", true, true, &["low", "medium", "xhigh"], true, true, "0"),
         ("Qwen3.8-Max", "qmodel_38max", true, true, &["low", "medium", "xhigh"], true, true, "0.5"),
-        // 产品决策下线的模型（Auto/Ultimate/Performance/Efficient/Sonus/Cantus）
-        // 不进兜底表——远程清单带回也会被 `REMOVED_MODEL_IDS` 过滤（parse_catalog）
+        ("QoDuck", "lmodel", false, false, &[], false, true, "0"),
+        ("Efficient", "efficient", false, false, &[], false, false, "0.3"),
+        ("Performance", "performance", false, false, &[], false, false, "1.1"),
+        ("Ultimate", "ultimate", false, false, &[], false, false, "2"),
+        ("cmodel", "cmodel", false, false, &[], false, false, "4"),
+        ("smodel", "smodel", false, false, &[], false, false, "8"),
         ("Qwen3.7-Max", "qmodel_latest", true, true, &[], true, false, "0.5"),
         // `Qwen3.7-Plus` 带连字符：上游 display_name 就是这个形态（远程刷新走
         // display_name 去空白）；少连字符会让同一模型产出两种 id
@@ -586,6 +600,24 @@ pub fn resolve(model_id: &str, region: QoderRegion) -> Option<Value> {
         }
     }
     None
+}
+
+/// 严格按单一地区解析模型条目（不回落对区；供 `qoder-global` 池隔离与防串区使用）。
+pub fn resolve_strict(model_id: &str, region: QoderRegion) -> Option<Value> {
+    let wanted = model_id.trim().to_lowercase();
+    if wanted.is_empty() {
+        return None;
+    }
+    let guard = catalog().read().unwrap_or_else(|p| p.into_inner());
+    let remote = match region {
+        QoderRegion::Global => &guard.global,
+        QoderRegion::Cn => &guard.cn,
+    };
+    if remote.is_empty() {
+        find_in(&fallback(region), &wanted)
+    } else {
+        find_in(remote, &wanted)
+    }
 }
 
 /// 免费活动模型集合（norm_model_id 归一比较，容忍命名漂移）。
@@ -1222,6 +1254,18 @@ pub fn make_qoder_request(
     model_key: &str,
     model_source: &str,
 ) -> Result<Box<dyn Read + Send>, UpstreamErr> {
+    make_qoder_request_for_region(QoderRegion::Cn, creds, body_bytes, model_key, model_source)
+}
+
+/// 按区域发起 Qoder 对话请求：Global 在传输层错误时依次切换 api3 → api2 → api1
+/// 并按实际 URL 重新签名；任何 HTTP 状态错误（401/403/429/5xx）绝不切换重试。
+pub fn make_qoder_request_for_region(
+    region: QoderRegion,
+    creds: &QoderCreds,
+    body_bytes: &[u8],
+    model_key: &str,
+    model_source: &str,
+) -> Result<Box<dyn Read + Send>, UpstreamErr> {
     let encoded = qoder_sign::encode_body(body_bytes);
     let identity = CosyIdentity {
         user_id: &creds.uid,
@@ -1230,52 +1274,64 @@ pub fn make_qoder_request(
         email: "",
         machine_id: &creds.machine_id,
     };
-    let headers = match qoder_sign::build_cosy_headers(Some(&encoded), QODER_CHAT_URL, &identity) {
-        Ok(headers) => headers,
-        // 签名失败 = 凭证素材缺失（uid/token 为空），按鉴权问题上报
-        Err(e) => return Err((401, e, None)),
+    let hosts: &[&str] = match region {
+        QoderRegion::Global => QODER_GLOBAL_CHAT_HOSTS,
+        QoderRegion::Cn => &[QODER_CHAT_HOST],
     };
-    let mut req = qoder_agent()
-        .post(QODER_CHAT_URL)
-        .set("Content-Type", "application/json")
-        .set("Accept", "text/event-stream")
-        .set("User-Agent", qoder_common::CLIENT_USER_AGENT)
-        .set("x-model-key", model_key)
-        .set("x-model-source", model_source);
-    for (k, v) in headers {
-        req = req.set(&k, &v);
-    }
-    match req.send(&encoded[..]) {
-        Ok(resp) => Ok(Box::new(resp.into_reader())),
-        Err(ureq::Error::Status(code, resp)) => {
-            let retry_after = resp
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok());
-            // 红线#7：响应体读取失败须带错误标记——吞为空串会让错误分类
-            //（classify_upstream_error）无特征可判，排障信息全失
-            let body_text = resp
-                .into_string()
-                .unwrap_or_else(|e| format!("<响应体读取失败: {e}>"));
-            Err((code, body_text, retry_after))
+    let is_global = region == QoderRegion::Global;
+    let ua = qoder_common::client_ua_for(region);
+    let mut last_err: Option<UpstreamErr> = None;
+    for host in hosts {
+        let url = format!("{host}{QODER_CHAT_PATH_QUERY}");
+        let headers = match qoder_sign::build_cosy_headers_for_region(
+            Some(&encoded),
+            &url,
+            &identity,
+            is_global,
+        ) {
+            Ok(headers) => headers,
+            Err(e) => return Err((401, e, None)),
+        };
+        let mut req = qoder_agent()
+            .post(&url)
+            .set("Content-Type", "application/json")
+            .set("Accept", "text/event-stream")
+            .set("User-Agent", ua)
+            .set("x-model-key", model_key)
+            .set("x-model-source", model_source);
+        for (k, v) in headers {
+            req = req.set(&k, &v);
         }
-        Err(e) => {
-            // 四分型传输错误（与 make_wb_request 逐字对齐，仅 host 换成 Qoder）
-            let s = format!("{}", e);
-            let detail = if s.contains("dns")
-                || s.contains("resolve")
-                || s.contains("name resolution")
-            {
-                format!("DNS解析失败（{QODER_CHAT_HOST}），请检查网络: {}", e)
-            } else if s.contains("timed out") || s.contains("timeout") {
-                format!("连接超时（{QODER_CHAT_HOST} 10秒内未响应）: {}", e)
-            } else if s.contains("tls") || s.contains("certificate") || s.contains("ssl") {
-                format!("TLS证书验证失败: {}", e)
-            } else {
-                format!("传输错误: {}", e)
-            };
-            Err((502, detail, None))
+        match req.send(&encoded[..]) {
+            Ok(resp) => return Ok(Box::new(resp.into_reader())),
+            Err(ureq::Error::Status(code, resp)) => {
+                let retry_after = resp
+                    .header("retry-after")
+                    .and_then(|v| v.trim().parse::<u64>().ok());
+                let body_text = resp
+                    .into_string()
+                    .unwrap_or_else(|e| format!("<响应体读取失败: {e}>"));
+                return Err((code, body_text, retry_after));
+            }
+            Err(e) => {
+                let s = format!("{}", e);
+                let detail = if s.contains("dns")
+                    || s.contains("resolve")
+                    || s.contains("name resolution")
+                {
+                    format!("DNS解析失败（{host}），请检查网络: {}", e)
+                } else if s.contains("timed out") || s.contains("timeout") {
+                    format!("连接超时（{host} 10秒内未响应）: {}", e)
+                } else if s.contains("tls") || s.contains("certificate") || s.contains("ssl") {
+                    format!("TLS证书验证失败: {}", e)
+                } else {
+                    format!("传输错误: {}", e)
+                };
+                last_err = Some((502, detail, None));
+            }
         }
     }
+    Err(last_err.unwrap_or_else(|| (502, "无可用 Qoder 推理主机".to_string(), None)))
 }
 
 /// 上游 SSE 里解析出的一条事件（蓝本 `parseSseLine` 的返回联合）
@@ -3065,7 +3121,7 @@ mod tests {
         let flash: Vec<&Value> = items.iter().filter(|m| m["id"] == "Qwen3.8-Flash").collect();
         assert_eq!(flash.len(), 1, "并集必须按 id 去重");
         assert_eq!(flash[0]["region"], "global", "去重时 global 优先");
-        assert_eq!(flash[0]["credits"], "x0.08 credits");
+        assert_eq!(flash[0]["credits"], "x0 credits");
         assert_eq!(flash[0]["config"]["key"], "qfmodel");
         assert_eq!(flash[0]["maxOutputTokens"], MAX_OUTPUT_TOKENS);
         assert_eq!(flash[0]["supportsToolCall"], true);
@@ -3319,24 +3375,26 @@ mod tests {
         let models = parse_catalog(&payload);
         assert_eq!(models.len(), 1, "6 个下线模型必须全部过滤");
         assert_eq!(text_of(&models[0], "id"), "KeepModel");
-        // 兜底表已删：resolve 双区都解析不到
+        // CN 兜底表已删：CN 区仍解析不到；Global 区保留国际独占 Efficient/Performance/Ultimate
         for removed in ["Auto", "auto", "Sonus", "Cantus", "Ultimate", "Performance", "Efficient"] {
             assert!(
-                resolve(removed, QoderRegion::Cn).is_none(),
-                "{removed} 不应再可解析"
-            );
-            assert!(
-                resolve(removed, QoderRegion::Global).is_none(),
-                "{removed} 不应再可解析"
+                resolve_strict(removed, QoderRegion::Cn).is_none(),
+                "CN {removed} 不应再可解析"
             );
         }
-        // 并集目录也不含
+        assert!(resolve_strict("Ultimate", QoderRegion::Global).is_some());
+        assert!(resolve_strict("Performance", QoderRegion::Global).is_some());
+        assert!(resolve_strict("Efficient", QoderRegion::Global).is_some());
+        assert!(resolve_strict("Auto", QoderRegion::Global).is_none());
+        assert!(resolve_strict("Sonus", QoderRegion::Global).is_none());
+        assert!(resolve_strict("Cantus", QoderRegion::Global).is_none());
+        // CN 并集目录（list() 当前 Global 优先）仍不含 Auto/Sonus/Cantus
         let items = list();
         assert!(
             items
                 .iter()
-                .all(|m| !REMOVED_MODEL_IDS.contains(&text_of(m, "id").to_lowercase().as_str())),
-            "list() 不得包含下线模型"
+                .all(|m| !matches!(text_of(m, "id").to_lowercase().as_str(), "auto" | "sonus" | "cantus")),
+            "list() 不得包含 Auto/Sonus/Cantus"
         );
     }
 
@@ -3597,5 +3655,16 @@ mod tests {
         let x = session_id_for("u", "qfmodel", None);
         let y = session_id_for("u", "qfmodel", None);
         assert_ne!(x, y, "空种子 = 一次性会话");
+    }
+
+    #[test]
+    fn resolve_strict_isolates_regions_and_marks_global_free_models() {
+        let qf = resolve_strict("qfmodel", QoderRegion::Global).expect("qfmodel global");
+        assert!(entry_is_free(&qf));
+        let lq = resolve_strict("lmodel", QoderRegion::Global).expect("lmodel global");
+        assert!(entry_is_free(&lq));
+        assert!(resolve_strict("lmodel", QoderRegion::Cn).is_none(), "CN 不得命中 Global 专属 lmodel");
+        assert!(resolve_strict("hmodel", QoderRegion::Global).is_none(), "Global 不得命中 CN 专属 hmodel");
+        assert_eq!(QODER_GLOBAL_CHAT_HOSTS, &["https://api3.qoder.sh", "https://api2.qoder.sh", "https://api1.qoder.sh"]);
     }
 }

@@ -49,6 +49,9 @@ pub struct QoderAccount {
     pub credits_expire_at: Option<i64>,
     /// 每账号稳定设备指纹（§5.10 多账号并发；入池时生成一次永不轮换，
     /// 存量账号经 ensure_pool_profiles 惰性回填）
+    /// 账号所属地区（默认 CN，兼容旧库缺失字段）
+    #[serde(default)]
+    pub region: crate::tasks::qoder_upstream::QoderRegion,
     #[serde(default)]
     pub device_profile: Option<crate::tasks::qoder_device::QoderDeviceProfile>,
 }
@@ -168,7 +171,7 @@ pub fn qoder_settings_set(state: &AppState, patch: QoderSettings) -> Result<(), 
 
 // ── 账号 id（qd- + sha256[..12]，单一实现在 tasks::qoder_common，此处 re-export）──
 
-pub(crate) use crate::tasks::qoder_common::account_id_of;
+pub(crate) use crate::tasks::qoder_common::account_id_of_region;
 
 /// Qoder 自动签到开关（应用内调度器 qoder-checkin 任务的启用判定，
 /// 对齐 workbuddy::wb_auto_checkin_enabled 惯例）
