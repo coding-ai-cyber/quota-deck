@@ -44,7 +44,7 @@ function SourceBadge({ a }: { a: QoderAccountView }) {
   return <Badge tone={a.credential_source === 'pat' ? 'green' : 'slate'}>{label}</Badge>;
 }
 
-export default function QoderCheckin() {
+export default function QoderCheckin({ region }: { region?: 'cn' | 'global' } = {}) {
   const pushToast = useAppStore((s) => s.pushToast);
   const startQoderCheckin = useAppStore((s) => s.startQoderCheckin);
   // 疑点⑦：签到进行态（running/lines/done）来自 store，页面卸载不丢、切回即恢复
@@ -75,7 +75,11 @@ export default function QoderCheckin() {
       ]);
       // 过期响应丢弃：新请求已发出，旧快照不得覆盖新回显
       if (seq !== refreshSeqRef.current) return;
-      setAccounts(accs);
+      setAccounts(
+        region
+          ? accs.filter((a) => (region === 'global' ? a.region === 'global' : a.region !== 'global'))
+          : accs,
+      );
       setHistory(recs);
       const today = new Date();
       const todayStr = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
@@ -194,9 +198,34 @@ export default function QoderCheckin() {
   // 逐账号明细均在 checkinCalendarModel.daysFromQoderRecords（含单测）
   const calDays = useMemo(() => daysFromQoderRecords(history), [history]);
 
+  if (region === 'global') {
+    return (
+      <div className="animate-fade-in">
+        <PageHeader
+          title="Qoder 国际 · 每日签到"
+          desc="国际版（qoder.com）活动领取与每日签到独立视图"
+        />
+        <div className="card p-5 space-y-3">
+          <div className="flex items-center gap-2">
+            <Gift size={16} className="text-sky-500" />
+            <span className="text-sm font-medium">国际版每日活动领取（Phase 2 预留）</span>
+            <Badge tone="blue">独立区域</Badge>
+          </div>
+          <p className="text-xs leading-5 text-slate-500 dark:text-zinc-400">
+            Qoder 国际版的 <code>/sash/api/v1/me/daily-check-in/*</code> 接口上游返回 404，因此国内版签到任务不会作用于国际版账号（避免无效请求与风控）。
+            后续 Phase 2 会在此独立接入国际版 campaigns 活动领取逻辑。
+          </p>
+          <p className="text-xs text-slate-400 dark:text-zinc-500">
+            当前已导入国际版账号数：<span className="font-semibold tabular-nums">{accounts.length}</span>
+          </p>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="animate-fade-in">
-      <PageHeader title="Qoder · 每日签到" desc="每天自动领取「签到」与「登录」两项奖励，重复执行不重复领" />
+      <PageHeader title={region === 'cn' ? 'Qoder 国内 · 每日签到' : 'Qoder · 每日签到'} desc="每天自动领取「签到」与「登录」两项奖励，重复执行不重复领" />
 
       {/* 双活动说明卡（§2.2） */}
       <div className="card p-4">

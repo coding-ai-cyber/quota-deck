@@ -98,7 +98,7 @@ function FingerprintBadge({ a, onOpen }: { a: QoderAccountView; onOpen: (a: Qode
   );
 }
 
-export default function QoderAccounts() {
+export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } = {}) {
   const pushToast = useAppStore((s) => s.pushToast);
   // 运行期限流/冷却徽标（issue #178）：429 软冷却/积分耗尽硬冷却只在网关内存池，联表注入
   const poolStatus = usePoolStatus('qoder');
@@ -119,7 +119,7 @@ export default function QoderAccounts() {
   const [filter, setFilter] = useState('all');
   // PAT 导入弹框
   const [showImport, setShowImport] = useState(false);
-  const [importRegion, setImportRegion] = useState<'cn' | 'global'>('cn');
+  const [importRegion, setImportRegion] = useState<'cn' | 'global'>(region ?? 'cn');
   const [patName, setPatName] = useState('');
   const [patValue, setPatValue] = useState('');
   const [importing, setImporting] = useState(false);
@@ -249,13 +249,18 @@ export default function QoderAccounts() {
     }
   };
 
+  // 区域筛选（统一工作台拆分「Qoder 国内 / Qoder 国际」展示层，后端仍共享同表）
+  const regionAccounts = region
+    ? accounts.filter((a) => (region === 'global' ? a.region === 'global' : a.region !== 'global'))
+    : accounts;
+
   // 分组过滤（对齐 BuddyAccounts：全部 / 未分组 / 指定分组）
   const filtered =
     filter === 'all'
-      ? accounts
+      ? regionAccounts
       : filter === 'ungrouped'
-        ? accounts.filter((a) => !a.group_id)
-        : accounts.filter((a) => a.group_id === filter);
+        ? regionAccounts.filter((a) => !a.group_id)
+        : regionAccounts.filter((a) => a.group_id === filter);
 
   // 多选派生：可见账号集合即当前 filtered；选中账号只从可见集合取，避免跨分组 id 残留
   const selectedAccounts = filtered.filter((a) => selectedIds.has(a.id));
@@ -648,8 +653,8 @@ export default function QoderAccounts() {
   return (
     <div className="animate-fade-in">
       <PageHeader
-        title="Qoder · 账号管理"
-        desc="全家桶账号池 · PAT / OAuth 双通道 · 分组管理 · 导出导入"
+        title={region === 'global' ? 'Qoder 国际 · 账号管理' : region === 'cn' ? 'Qoder 国内 · 账号管理' : 'Qoder · 账号管理'}
+        desc={region === 'global' ? '国际版账号池（qoder.com / *.qoder.sh）· PAT / OAuth 双通道' : '全家桶账号池 · PAT / OAuth 双通道 · 分组管理 · 导出导入'}
         leftExtra={
           <button
             onClick={() => setHelpOpen(true)}
@@ -664,16 +669,18 @@ export default function QoderAccounts() {
             <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
               <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
             </button>
-            <select
-              className="input h-9 w-auto py-1 text-xs"
-              aria-label="新账号区域"
-              value={importRegion}
-              onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
-              title="选择 OAuth 登录 / 导入 PAT 的账号区域"
-            >
-              <option value="cn">国内版</option>
-              <option value="global">国际版</option>
-            </select>
+            {!region && (
+              <select
+                className="input h-9 w-auto py-1 text-xs"
+                aria-label="新账号区域"
+                value={importRegion}
+                onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
+                title="选择 OAuth 登录 / 导入 PAT 的账号区域"
+              >
+                <option value="cn">国内版</option>
+                <option value="global">国际版</option>
+              </select>
+            )}
             <button
               className="btn-outline"
               disabled={oauthRunning}
@@ -1052,17 +1059,19 @@ export default function QoderAccounts() {
               创建后立即粘贴到下方。PAT 等同密码，仅存储在本机。
             </span>
           </div>
-          <label className="block text-sm">
-            <span className="mb-1 block text-xs text-slate-500">账号区域</span>
-            <select
-              className="input w-full"
-              value={importRegion}
-              onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
-            >
-              <option value="cn">国内版（qoder.com.cn）</option>
-              <option value="global">国际版（qoder.com / *.qoder.sh）</option>
-            </select>
-          </label>
+          {!region && (
+            <label className="block text-sm">
+              <span className="mb-1 block text-xs text-slate-500">账号区域</span>
+              <select
+                className="input w-full"
+                value={importRegion}
+                onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
+              >
+                <option value="cn">国内版（qoder.com.cn）</option>
+                <option value="global">国际版（qoder.com / *.qoder.sh）</option>
+              </select>
+            </label>
+          )}
           <label className="block text-sm">
             <span className="mb-1 block text-xs text-slate-500">备注名（可选）</span>
             <input

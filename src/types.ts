@@ -2,6 +2,7 @@
 // 嵌套对象（CheckinOpts / LogsOpts / Settings）的字段必须保持 snake_case。
 
 export type ViewKey =
+  | 'unified-overview'
   | 'dashboard'
   | 'accounts'
   | 'checkin'

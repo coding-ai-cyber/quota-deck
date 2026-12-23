@@ -371,7 +371,7 @@ let lastCreditsDailyErrToastAt = 0;
 export const useAppStore = create<AppState>((set, get) => ({
   ready: false,
   authed: false,
-  view: 'dashboard',
+  view: 'unified-overview',
   activeApp: 'trae',
   accounts: [],
   groups: [],

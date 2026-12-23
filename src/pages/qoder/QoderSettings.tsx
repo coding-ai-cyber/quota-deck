@@ -19,7 +19,7 @@ import type { QoderSettings } from '../../types';
  * 计划任务双轨为 OS 专属，docker 版不含。
  */
 
-export default function QoderSettings() {
+export default function QoderSettings({ region }: { region?: 'cn' | 'global' } = {}) {
   const pushToast = useAppStore((s) => s.pushToast);
   const [settings, setSettings] = useState<QoderSettings | null>(null);
   const [saving, setSaving] = useState(false);
@@ -148,7 +148,7 @@ export default function QoderSettings() {
   return (
     <div className="animate-fade-in">
       <PageHeader
-        title="Qoder · 环境配置"
+        title={region === 'global' ? 'Qoder 国际 · 环境配置' : region === 'cn' ? 'Qoder 国内 · 环境配置' : 'Qoder · 环境配置'}
         desc="通用配置 · 定时任务（服务端内置调度器自动执行）"
         actions={
           <>
@@ -163,6 +163,11 @@ export default function QoderSettings() {
       />
 
       {/* 合规提示（固定展示） */}
+      {region === 'global' && (
+        <div className="mb-3 rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+          提示：以下部分调度与合规参数当前与「Qoder 国内」共用同一份后端配置（QoderSettings），国际版独立签到/活动调度将在 Phase 2 拆出。
+        </div>
+      )}
       <div className="mb-4 flex items-start gap-2 rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-700 dark:border-amber-500/30 dark:bg-amber-500/10 dark:text-amber-300">
         <ShieldAlert size={15} className="mt-0.5 shrink-0" />
         <span>

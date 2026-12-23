@@ -32,7 +32,7 @@ import type {
  * 网关级功能（接口配置 / API Keys / 用量统计）在全局 API 管理弹窗，页内不重复。
  */
 
-export default function QoderApiService() {
+export default function QoderApiService({ region }: { region?: 'cn' | 'global' } = {}) {
   const pushToast = useAppStore((s) => s.pushToast);
   const [pool, setPool] = useState<ApiPoolFile | null>(null);
   const [qoderEnabled, setQoderEnabled] = useState(false);
@@ -662,42 +662,57 @@ export default function QoderApiService() {
             </div>
             {/* 资源开关（Qoder v1 仅上游总开关；池成员 fail-open 全量入池，无白名单/分组） */}
             <div className="mb-3 space-y-2 rounded-lg bg-slate-50 p-3 dark:bg-zinc-800/50">
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-slate-100/60 dark:hover:bg-zinc-800/60">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  checked={qoderEnabled}
-                  onChange={() => setQoderEnabled((v) => !v)}
-                />
-                <span className="min-w-0">
-                  <span className="block text-xs text-slate-700 dark:text-zinc-200">启用 Qoder 上游</span>
-                  <span className="block text-[11px] leading-4 text-slate-400 dark:text-zinc-500">
-                    Qoder 目录模型路由到 Qoder 账号池（CN 网关），消耗各账号 credits；
-                    关闭后仅 Qoder 源模型显式报错，Trae/Buddy 不受影响
-                  </span>
-                </span>
-              </label>
-              <div className="px-1.5">
-                {qoderEnabled ? (
-                  <Badge tone="green">上游已启用</Badge>
-                ) : (
-                  <Badge tone="amber">上游未启用 — Qoder 源模型将显式报错</Badge>
-                )}
-              </div>
-              <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-slate-100/60 dark:hover:bg-zinc-800/60">
-                <input
-                  type="checkbox"
-                  className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
-                  checked={qoderGlobalEnabled}
-                  onChange={() => setQoderGlobalEnabled((v) => !v)}
-                />
-                <span className="min-w-0">
-                  <span className="block text-xs text-slate-700 dark:text-zinc-200">启用 Qoder 国际版上游（qoder-global）</span>
-                  <span className="block text-[11px] leading-4 text-slate-400 dark:text-zinc-500">
-                    独立池路由国际版账号（api3 → api2 → api1.qoder.sh），通过 <code className="font-mono">qoder-global/模型名</code> 前缀显式调用，与国内池隔离
-                  </span>
-                </span>
-              </label>
+              {region !== 'global' && (
+                <>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-slate-100/60 dark:hover:bg-zinc-800/60">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                      checked={qoderEnabled}
+                      onChange={() => setQoderEnabled((v) => !v)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs text-slate-700 dark:text-zinc-200">启用 Qoder 国内上游</span>
+                      <span className="block text-[11px] leading-4 text-slate-400 dark:text-zinc-500">
+                        Qoder 目录模型路由到 Qoder 国内账号池（CN 网关），消耗各账号 credits；
+                        关闭后仅 Qoder 源模型显式报错，Trae/Buddy 不受影响
+                      </span>
+                    </span>
+                  </label>
+                  <div className="px-1.5">
+                    {qoderEnabled ? (
+                      <Badge tone="green">国内上游已启用</Badge>
+                    ) : (
+                      <Badge tone="amber">国内上游未启用 — Qoder 源模型将显式报错</Badge>
+                    )}
+                  </div>
+                </>
+              )}
+              {region !== 'cn' && (
+                <>
+                  <label className="flex cursor-pointer items-start gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-slate-100/60 dark:hover:bg-zinc-800/60">
+                    <input
+                      type="checkbox"
+                      className="mt-0.5 h-3.5 w-3.5 rounded border-slate-300 text-brand-600 focus:ring-brand-500"
+                      checked={qoderGlobalEnabled}
+                      onChange={() => setQoderGlobalEnabled((v) => !v)}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs text-slate-700 dark:text-zinc-200">启用 Qoder 国际版上游（qoder-global）</span>
+                      <span className="block text-[11px] leading-4 text-slate-400 dark:text-zinc-500">
+                        独立池路由国际版账号（api3 → api2 → api1.qoder.sh），通过 <code className="font-mono">qoder-global/模型名</code> 前缀显式调用，与国内池隔离
+                      </span>
+                    </span>
+                  </label>
+                  <div className="px-1.5">
+                    {qoderGlobalEnabled ? (
+                      <Badge tone="blue">国际上游已启用（qoder-global/*）</Badge>
+                    ) : (
+                      <Badge tone="amber">国际上游未启用 — qoder-global/* 将显式报错</Badge>
+                    )}
+                  </div>
+                </>
+              )}
               <p className="px-1.5 text-[11px] text-slate-400 dark:text-zinc-500">
                 上方勾选与分组筛选决定 Qoder 池取号范围（清空勾选 = 全部含凭证账号自动入池）；
                 池间顺序由全局 API 管理「调度策略中心」的节点链决定，可为单个模型固定节点链；池内取号策略沿用已有配置。
