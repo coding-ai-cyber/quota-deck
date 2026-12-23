@@ -1,13 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Save, RotateCcw, BellRing, Send, GripVertical, RefreshCw } from 'lucide-react';
+import { Save, RotateCcw, BellRing, Send, RefreshCw } from 'lucide-react';
 import { useAppStore } from '../store';
 import { withMinDelay } from '../lib/delay';
 import { THEMES } from '../lib/themes';
 import { api } from '../lib/tauri';
 import { APP_TABS } from './Sidebar';
-import { ICON_CHOICES, resolveAppIcon, DEFAULT_APP_ICONS } from '../lib/appIcons';
-import { getOrderedApps } from '../lib/appVisibility';
-import { cn } from '../lib/cn';
 import type {
   Settings as SettingsType,
   NotifyConfig as NotifyConfigType,
@@ -24,9 +21,6 @@ const NOTIFY_CHANNEL_LABELS: Record<string, string> = {
   serverchan: 'Server酱',
   pushplus: 'PushPlus',
 };
-
-/** 默认隐藏的 opt-in 应用（可见性走独立 settings 开关，不进 hidden_apps、不参与固定应用） */
-const OPT_IN_APPS: ReadonlySet<AppKey> = new Set(['buddy-ai', 'codearts']);
 
 /** opt-in 应用 key → 可见性开关字段名（勾选联动 settings 的对应布尔） */
 const OPT_IN_VISIBLE_KEY: Partial<Record<AppKey, 'buddy_ai_visible' | 'codearts_visible'>> = {
@@ -52,17 +46,6 @@ export default function GeneralSettingsPanel() {
 
   const [form, setForm] = useState<SettingsType | null>(null);
   const [saving, setSaving] = useState(false);
-  // 应用图标选择器：当前展开替换哪个应用的图标（null = 全部收起）
-  const [iconPickerFor, setIconPickerFor] = useState<AppKey | null>(null);
-  // 侧边栏显示拖拽排序态：dragKey = 正在拖拽的行（半透明反馈）；listRef = 列表容器
-  // （pointermove 据此定位指针所在行）；「侧边栏显示」列表行序即侧边栏应用 Tab 展示顺序
-  const [dragKey, setDragKey] = useState<AppKey | null>(null);
-  const listRef = useRef<HTMLDivElement | null>(null);
-  // 当前拖拽的监听器清理函数（onUp）：拖拽中组件被卸载（如 Esc 关闭设置弹框）时兜底移除
-  const dragCleanupRef = useRef<(() => void) | null>(null);
-
-  // 卸载兜底：window 级 pointermove/pointerup 监听器不随组件销毁自动移除，必须显式清理
-  useEffect(() => () => dragCleanupRef.current?.(), []);
 
   // 渠道最近一次推送结果（issue #222）：打开面板时加载，测试后刷新回显。
   // docker 适配：无 Tauri 事件总线（main 经 notify-result-updated 事件实时刷新），
@@ -124,13 +107,6 @@ export default function GeneralSettingsPanel() {
     setForm((prev) => (prev ? { ...prev, [key]: val } : prev));
   };
 
-  // 切换固定应用：新固定项强制从隐藏列表移除（始终可见、不可取消）
-  const setPinned = (key: AppKey) => {
-    setForm((prev) =>
-      prev ? { ...prev, pinned_app: key, hidden_apps: prev.hidden_apps.filter((a) => a !== key) } : prev,
-    );
-  };
-
   // 勾选 = 显示（移出隐藏列表）；取消勾选 = 隐藏（加入隐藏列表）
   const toggleAppVisible = (key: AppKey) => {
     setForm((prev) =>
@@ -143,91 +119,6 @@ export default function GeneralSettingsPanel() {
           }
         : prev,
     );
-  };
-
-  // 拖拽落下重排：按「侧边栏显示」当前展示顺序（getOrderedApps）把 from 移到 to 的位置，
-  // 全量写回 app_order（后端 retain 归一合法 key + 去重）；点底部「保存设置」后生效
-  const reorderApps = (from: AppKey, to: AppKey) => {
-    if (from === to) return;
-    setForm((prev) => {
-      if (!prev) return prev;
-      const order = getOrderedApps(prev);
-      const fromIdx = order.indexOf(from);
-      const toIdx = order.indexOf(to);
-      if (fromIdx < 0 || toIdx < 0) return prev;
-      const next = [...order];
-      next.splice(fromIdx, 1);
-      next.splice(toIdx, 0, from);
-      return { ...prev, app_order: next };
-    });
-  };
-
-  // 键盘等价路径（可达性）：↑/↓ 与相邻行换位——拖拽为指针交互，键盘用户由此调整顺序
-  const moveApp = (key: AppKey, dir: -1 | 1) => {
-    if (!form) return;
-    const order = getOrderedApps(form);
-    const i = order.indexOf(key);
-    const j = i + dir;
-    if (i < 0 || j < 0 || j >= order.length) return;
-    reorderApps(key, order[j]);
-  };
-
-  // 抓手按下启动拖拽：window 级 pointermove 实时检测指针所在行并换位（松开即止）。
-  // Pointer Events 统一鼠标/触摸（docker Web 形态会被移动端浏览器访问，
-  // 触摸端由抓手 touch-none 阻止滚动打断）；不用 HTML5 DnD——Tauri Windows 端
-  // dragDropEnabled 默认开启，原生文件拖放处理器会拦截网页内 dragstart，
-  // draggable 完全失效（实测无法拖动）
-  const beginDrag = (key: AppKey) => (e: React.PointerEvent) => {
-    if (e.button !== 0) return; // 仅左键触发（右键/中键拖拽属误触，右键还会被 preventDefault 抑制菜单）
-    e.preventDefault(); // 防止拖动时选中文字
-    let current = key;
-    setDragKey(current);
-    const onMove = (ev: PointerEvent) => {
-      // 按键已全部抬起却没有收到 pointerup：焦点被抢走（alt-tab/系统弹窗）后
-      // 松开的事件落在了别处。此时若继续处理移动会无按键持续换位、拖拽态
-      // 卡死到下一次点击，且乱序会被「保存设置」持久化——立即结束拖拽。
-      if (ev.buttons === 0) {
-        onUp();
-        return;
-      }
-      const rows = listRef.current?.querySelectorAll<HTMLElement>('[data-app-key]');
-      if (!rows) return;
-      rows.forEach((el) => {
-        const r = el.getBoundingClientRect();
-        // 水平边界同判（审查修复）：本区块为两列布局，指针移入左栏同高区域
-        // 不得触发换位（仅按 Y 判定会静默打乱行序）
-        if (ev.clientX >= r.left && ev.clientX < r.right && ev.clientY >= r.top && ev.clientY < r.bottom) {
-          const target = el.dataset.appKey as AppKey | undefined;
-          if (target && target !== current) {
-            reorderApps(current, target);
-            current = target;
-            setDragKey(target);
-          }
-        }
-      });
-    };
-    const onUp = () => {
-      setDragKey(null);
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-      window.removeEventListener('pointercancel', onUp);
-      dragCleanupRef.current = null;
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-    window.addEventListener('pointercancel', onUp); // 触摸端被浏览器接管滚动时兜底收尾
-    dragCleanupRef.current = onUp;
-  };
-
-  // 设置应用图标：null 或与内置默认同名 = 删除自定义项（回退 APP_TABS 默认图标）
-  const setAppIcon = (key: AppKey, icon: string | null) => {
-    setForm((prev) => {
-      if (!prev) return prev;
-      const appIcons = { ...prev.app_icons };
-      if (!icon || icon === DEFAULT_APP_ICONS[key]) delete appIcons[key];
-      else appIcons[key] = icon;
-      return { ...prev, app_icons: appIcons };
-    });
   };
 
   const save = async () => {
@@ -376,185 +267,52 @@ export default function GeneralSettingsPanel() {
         </div>
       </section>
 
-      {/* 应用显示（侧边栏应用 Tab：固定应用单选 + 显示勾选 + 拖拽排序 + 行首图标点击换图标） */}
+      {/* 显示平台（统一工作台精简版：保留显示/隐藏开关，去掉已失效的固定应用/拖拽排序/自定义图标） */}
       <section className="card p-4">
-        <h3 className="mb-1 font-medium">应用显示</h3>
-        <p className="mb-3 text-xs text-slate-400">
-          控制左下角侧边栏显示哪些应用。「固定应用」始终显示且不可隐藏（默认 Trae）；其余应用可自由勾选。
-          「侧边栏显示」行可上下拖动调整展示顺序（保存后侧边栏应用 Tab 按新顺序排列）；
-          隐藏仅收起入口，<b>不删除账号数据、不影响签到 / 保活等定时任务</b>，重新勾选即可恢复；
-          若当前正在浏览的应用被隐藏，会自动跳回固定应用。按住行首抓手上下拖动调整顺序，图标可点击更换应用图标。
-        </p>
-        <div className="grid gap-x-8 gap-y-2 sm:grid-cols-2">
-          <div className="space-y-2">
-            <label className="label">固定应用（始终显示）</label>
-            {/* buddy-ai / codearts（opt-in 应用）默认隐藏、不参与固定应用（Sidebar 同口径；后端 state.rs 脏值回落 trae） */}
-            {APP_TABS.filter((t) => !OPT_IN_APPS.has(t.key)).map((tab) => (
-              <label key={tab.key} className="flex items-center gap-2">
+        <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-medium">显示平台</h3>
+          <span className="text-xs text-slate-400">隐藏仅收起页内 Tab，不影响数据与定时任务</span>
+        </div>
+        <div className="mt-3 flex flex-wrap gap-3">
+          {APP_TABS.map((tab) => {
+            const optInKey = OPT_IN_VISIBLE_KEY[tab.key];
+            const pinned = form.pinned_app === tab.key;
+            const visible = optInKey
+              ? form[optInKey] === true
+              : pinned || !form.hidden_apps.includes(tab.key);
+            const label =
+              tab.key === 'buddy'
+                ? 'Buddy 国内'
+                : tab.key === 'qoder'
+                ? 'Qoder 国内 / 国际'
+                : tab.key === 'buddy-ai'
+                ? 'Buddy 国际'
+                : tab.label;
+            return (
+              <label
+                key={tab.key}
+                className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm ${
+                  pinned
+                    ? 'cursor-not-allowed border-slate-200 bg-slate-50 opacity-70 dark:border-zinc-800 dark:bg-zinc-900'
+                    : 'cursor-pointer border-slate-200 hover:border-slate-300 dark:border-zinc-700 dark:hover:border-zinc-600'
+                }`}
+              >
                 <input
-                  type="radio"
-                  name="pinned-app"
-                  checked={form.pinned_app === tab.key}
-                  onChange={() => setPinned(tab.key)}
+                  type="checkbox"
+                  checked={visible}
+                  disabled={pinned}
+                  onChange={() =>
+                    optInKey
+                      ? update(optInKey, !(form[optInKey] === true))
+                      : toggleAppVisible(tab.key)
+                  }
                 />
-                {tab.label}
-                {tab.title ? <span className="text-xs text-slate-400">（{tab.title}）</span> : null}
+                <span>{label}</span>
               </label>
-            ))}
-          </div>
-          <div className="space-y-1" ref={listRef}>
-            <label className="label">侧边栏显示</label>
-            {/* 行序即侧边栏应用 Tab 展示顺序：按住行首抓手上下拖动实时换位（getOrderedApps 渲染，未提及项默认顺序补尾） */}
-            {getOrderedApps(form).map((appKey) => {
-              const tab = APP_TABS.find((t) => t.key === appKey)!;
-              const optInKey = OPT_IN_VISIBLE_KEY[tab.key];
-              const pinned = form.pinned_app === tab.key;
-              // opt-in 应用（buddy-ai/codearts）可见性走独立开关（默认 false = 不展示），不进 hidden_apps
-              const visible = optInKey
-                ? form[optInKey] === true
-                : pinned || !form.hidden_apps.includes(tab.key);
-              const customizedName = form.app_icons[tab.key];
-              const Current = resolveAppIcon(customizedName) ?? tab.icon;
-              const dragging = dragKey === tab.key;
-              return (
-                <div
-                  key={tab.key}
-                  data-app-key={tab.key}
-                  className={cn(
-                    'flex items-center gap-1.5 rounded-md px-0.5 transition-opacity',
-                    // 互斥：拖拽中优先显示拖拽反馈（cn 为纯 clsx，无 tailwind-merge，
-                    // 同组 opacity 类共存时生效值取决于样式表顺序，不能依赖覆盖）
-                    dragging ? 'opacity-40' : pinned && 'opacity-60',
-                  )}
-                >
-                  {/* 拖拽抓手：按住上下拖动实时换位（仅抓手触发，避免误碰勾选/图标按钮）；
-                      键盘等价路径 = 聚焦后 ↑/↓ 换位（可达性），touch-none 防触摸端
-                      滚动打断 pointer 拖拽 */}
-                  <span
-                    title="按住拖动或聚焦后按 ↑/↓ 调整显示顺序"
-                    tabIndex={0}
-                    aria-label={`调整「${tab.label}」显示顺序（上下方向键移动）`}
-                    className="flex shrink-0 cursor-grab touch-none active:cursor-grabbing"
-                    onPointerDown={beginDrag(tab.key)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-                        e.preventDefault();
-                        moveApp(tab.key, e.key === 'ArrowUp' ? -1 : 1);
-                      }
-                    }}
-                  >
-                    <GripVertical
-                      size={14}
-                      className="text-slate-300 dark:text-zinc-600"
-                      aria-hidden
-                    />
-                  </span>
-                  {/* 行首图标：点击弹出候选表更换该应用在侧边栏的显示图标（仅 UI 偏好） */}
-                  <button
-                    type="button"
-                    title={`更换「${tab.label}」图标${customizedName ? `（当前：${customizedName}）` : '（当前：默认）'}`}
-                    onClick={() => setIconPickerFor(tab.key)}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-slate-200 text-slate-600 transition hover:border-zinc-400 hover:text-zinc-800 active:scale-95 dark:border-zinc-700 dark:text-zinc-300 dark:hover:border-zinc-500 dark:hover:text-zinc-100"
-                  >
-                    <Current size={15} />
-                  </button>
-                  <label className="flex items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={visible}
-                      disabled={pinned}
-                      onChange={() =>
-                        optInKey
-                          ? update(optInKey, !(form[optInKey] === true))
-                          : toggleAppVisible(tab.key)
-                      }
-                    />
-                    {tab.label}
-                    {pinned ? <span className="text-xs text-slate-400">（固定应用，不可隐藏）</span> : null}
-                    {tab.key === 'buddy-ai' ? (
-                      <span className="text-xs text-slate-400">（国际版，默认不展示）</span>
-                    ) : tab.key === 'codearts' ? (
-                      <span className="text-xs text-slate-400">（默认不展示）</span>
-                    ) : null}
-                  </label>
-                </div>
-              );
-            })}
-          </div>
+            );
+          })}
         </div>
       </section>
-
-      {/* 图标选择弹框：点「侧边栏显示」行首图标弹出，在候选表内选择；选后需点底部「保存设置」生效 */}
-      {iconPickerFor
-        ? (() => {
-            const tab = APP_TABS.find((t) => t.key === iconPickerFor)!;
-            const customizedName = form.app_icons[tab.key];
-            const selectedName = customizedName ?? DEFAULT_APP_ICONS[tab.key];
-            return (
-              <div
-                className="fixed inset-0 z-[60] flex items-center justify-center p-4"
-                onClick={() => setIconPickerFor(null)}
-              >
-                <div className="absolute inset-0 bg-black/40 backdrop-blur-sm" />
-                <div
-                  className="card animate-fade-in relative z-10 w-full max-w-sm p-4 shadow-xl"
-                  role="dialog"
-                  aria-modal="true"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <h3 className="mb-1 text-sm font-semibold text-slate-800 dark:text-zinc-100">
-                    更换「{tab.label}」图标
-                  </h3>
-                  <p className="mb-3 text-xs text-slate-400">
-                    选择侧边栏显示图标，点底部「保存设置」生效；非法/缺失自动回退内置默认（{DEFAULT_APP_ICONS[tab.key]}）。
-                  </p>
-                  <div className="grid grid-cols-8 gap-1">
-                    {ICON_CHOICES.map((c) => {
-                      const Choice = c.icon;
-                      const selected = selectedName === c.name;
-                      return (
-                        <button
-                          key={c.name}
-                          type="button"
-                          title={c.name}
-                          onClick={() => {
-                            setAppIcon(tab.key, c.name);
-                            setIconPickerFor(null);
-                          }}
-                          className={`flex h-8 items-center justify-center rounded-md transition ${
-                            selected
-                              ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-900'
-                              : 'text-slate-600 hover:bg-slate-200 dark:text-zinc-400 dark:hover:bg-zinc-800'
-                          }`}
-                        >
-                          <Choice size={16} />
-                        </button>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-3 flex items-center justify-between">
-                    {customizedName ? (
-                      <button
-                        className="btn-outline !px-2.5 !py-1 text-xs"
-                        onClick={() => {
-                          setAppIcon(tab.key, null);
-                          setIconPickerFor(null);
-                        }}
-                      >
-                        <RotateCcw size={12} /> 恢复默认
-                      </button>
-                    ) : (
-                      <span className="text-xs text-slate-400">当前使用默认图标</span>
-                    )}
-                    <button className="btn-outline !px-2.5 !py-1 text-xs" onClick={() => setIconPickerFor(null)}>
-                      取消
-                    </button>
-                  </div>
-                </div>
-              </div>
-            );
-          })()
-        : null}
 
       {/* 通用与通知（两列布局：左选项/右开关组） */}
       <section className="card p-4">
