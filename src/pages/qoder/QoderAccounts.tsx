@@ -18,6 +18,7 @@ import {
   Users,
 } from 'lucide-react';
 import PageHeader from '../../components/PageHeader';
+import AccountToolbar from '../../components/AccountToolbar';
 import { Badge, EmptyState, Modal } from '../../components/ui';
 // 审查 #16：listen 走 web 桥（lib/tauri），浏览器环境无 @tauri-apps/api 运行时
 import { api, listen } from '../../lib/tauri';
@@ -665,74 +666,72 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
           </button>
         }
         actions={
-          <>
-            <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
-              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
-            </button>
-            {!region && (
-              <select
-                className="input h-9 w-auto py-1 text-xs"
-                aria-label="新账号区域"
-                value={importRegion}
-                onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
-                title="选择 OAuth 登录 / 导入 PAT 的账号区域"
-              >
-                <option value="cn">国内版</option>
-                <option value="global">国际版</option>
-              </select>
-            )}
-            <button
-              className="btn-outline"
-              disabled={oauthRunning}
-              onClick={() => void startOauth()}
-              title={`模拟客户端设备流：${importRegion === 'global' ? '国际版 qoder.com' : '国内版 qoder.cn'} 浏览器授权后自动获取 dt- 凭证入池`}
-            >
-              {oauthRunning ? <Loader2 size={15} className="animate-spin" /> : <Globe size={15} />} OAuth登录
-            </button>
-            <button className="btn-outline" disabled={importing} onClick={() => setShowImport(true)}>
-              <UserPlus size={15} /> 导入 PAT
-            </button>
-            <button
-              className="btn-outline"
-              disabled={accounts.length === 0 || exportBusy}
-              onClick={exportAccounts}
-              title="导出全部账号为 JSON（可选是否附带凭证副本）"
-            >
-              <Download size={15} /> 导出账号
-            </button>
-            <button
-              className="btn-outline"
-              disabled={importingBackup}
-              onClick={() => setImportPoolOpen(true)}
-              title="导入账号池 JSON（uid 幂等合并，设备指纹仅在本地为空时补入；加密导出文件需解密密码）"
-            >
-              {importingBackup ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />} 导入账号
-            </button>
-            <button
-              onClick={() => {
+          <AccountToolbar
+            prefix={
+              !region ? (
+                <select
+                  className="input h-9 w-auto py-1 text-xs"
+                  aria-label="新账号区域"
+                  value={importRegion}
+                  onChange={(e) => setImportRegion(e.target.value === 'global' ? 'global' : 'cn')}
+                  title="选择 OAuth 登录 / 导入 PAT 的账号区域"
+                >
+                  <option value="cn">国内版</option>
+                  <option value="global">国际版</option>
+                </select>
+              ) : undefined
+            }
+            primary={{
+              label: 'OAuth 登录',
+              icon: oauthRunning ? <Loader2 size={14} className="animate-spin" /> : <Globe size={14} />,
+              onClick: () => void startOauth(),
+              disabled: oauthRunning,
+              title: `模拟客户端设备流：${importRegion === 'global' ? '国际版 qoder.com' : '国内版 qoder.cn'} 浏览器授权后自动获取 dt- 凭证入池`,
+            }}
+            secondary={{
+              label: '导入 PAT',
+              icon: <UserPlus size={14} />,
+              onClick: () => setShowImport(true),
+              disabled: importing,
+              title: '通过 PAT 令牌添加账号',
+            }}
+            onRefresh={() => void refresh()}
+            refreshing={loading}
+            refreshTitle="刷新账号与积分"
+            group={{
+              onClick: () => {
                 setGroupOpen(true);
-                // 池来源徽标：共享分组三池成员并集按前缀统计（可选增强，失败静默）
                 api.groups
                   .sharedList()
                   .then((defs) => setPoolBadges(computePoolBadges(defs)))
                   .catch(() => {});
-              }}
-              className="btn-outline"
-              title="管理账号分组"
-            >
-              <FolderCog size={15} /> 分组管理
-            </button>
-            <button
-              onClick={() => {
+              },
+              title: '管理账号分组',
+            }}
+            tags={{
+              onClick: () => {
                 reloadTags();
                 setTagsOpen(true);
-              }}
-              className="btn-outline"
-              title="管理共享标签（三池通用）"
-            >
-              <Tags size={15} /> 标签管理
-            </button>
-          </>
+              },
+              title: '管理共享标签（各池通用）',
+            }}
+            moreItems={[
+              {
+                label: '导入账号',
+                icon: importingBackup ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />,
+                onClick: () => setImportPoolOpen(true),
+                disabled: importingBackup,
+                title: '导入账号池 JSON（uid 幂等合并，设备指纹仅在本地为空时补入；加密导出文件需解密密码）',
+              },
+              {
+                label: '导出账号',
+                icon: <Download size={14} />,
+                onClick: exportAccounts,
+                disabled: accounts.length === 0 || exportBusy,
+                title: '导出全部账号为 JSON（可选是否附带凭证副本）',
+              },
+            ]}
+          />
         }
       />
 

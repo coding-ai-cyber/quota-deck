@@ -1,8 +1,22 @@
-/** 品牌图标：渐变圆角方块内的机器人（AI）图形（原 TitleBar 内组件，Web 版独立成文件） */
-export function BrandMark({ size = 24, iconSize = 14 }: { size?: number; iconSize?: number }) {
+/** 品牌图标：精致渐变圆角方块内的机器人（AI）图形（跨主题统一） */
+export function BrandMark({
+  size = 24,
+  iconSize = 14,
+  tone = 'auto',
+}: {
+  size?: number;
+  iconSize?: number;
+  tone?: 'auto' | 'light' | 'dark';
+}) {
+  const toneClass =
+    tone === 'dark'
+      ? 'bg-gradient-to-br from-zinc-900 via-zinc-800 to-zinc-700 text-white ring-1 ring-white/15'
+      : tone === 'light'
+      ? 'bg-gradient-to-br from-white to-slate-200 text-zinc-900 ring-1 ring-white/40'
+      : 'bg-gradient-to-br from-brand-500 via-brand-600 to-sky-500 text-white ring-1 ring-white/20';
   return (
     <span
-      className="flex shrink-0 items-center justify-center rounded-lg bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-sm dark:from-brand-400 dark:to-brand-600"
+      className={`flex shrink-0 items-center justify-center rounded-xl shadow-sm ${toneClass}`}
       style={{ width: size, height: size }}
     >
       <svg

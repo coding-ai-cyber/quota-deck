@@ -1,5 +1,6 @@
 import { Github, ExternalLink } from 'lucide-react';
 import { Modal } from './ui';
+import { BrandMark } from './BrandMark';
 import {
   APP_NAME,
   APP_TAGLINE,
@@ -19,16 +20,7 @@ export default function AboutDialog({ open, onClose }: { open: boolean; onClose:
       <div className="space-y-4 text-sm text-slate-600 dark:text-zinc-300">
         {/* 品牌头 */}
         <div className="flex items-center gap-3">
-          <span className="flex h-11 w-11 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-md dark:from-brand-400 dark:to-brand-600">
-            <svg viewBox="0 0 24 24" className="h-6 w-6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12 8V4H8" />
-              <rect width="16" height="12" x="4" y="8" rx="2" />
-              <path d="M2 14h2" />
-              <path d="M20 14h2" />
-              <path d="M15 13v2" />
-              <path d="M9 13v2" />
-            </svg>
-          </span>
+          <BrandMark size={44} iconSize={24} />
           <div>
             <div className="flex items-center gap-2 text-base font-bold text-slate-800 dark:text-zinc-100">
               {APP_NAME}

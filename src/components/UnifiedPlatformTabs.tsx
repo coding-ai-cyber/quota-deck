@@ -96,22 +96,35 @@ export default function UnifiedPlatformTabs({
   onSelect: (p: PlatformTabKey) => void;
 }) {
   return (
-    <div className="mb-4 overflow-x-auto">
-      <div className="inline-flex min-w-max items-center gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1 dark:border-zinc-800 dark:bg-zinc-900">
+    <div className="mb-5 overflow-x-auto pb-0.5">
+      <div
+        role="tablist"
+        aria-label="平台切换"
+        className="inline-flex min-w-max items-center gap-1 rounded-2xl border border-slate-200/80 bg-white/75 p-1 shadow-sm backdrop-blur-sm dark:border-zinc-800/90 dark:bg-zinc-900/75"
+      >
         {platforms.map((p) => {
           const isActive = p.key === active;
           return (
             <button
               key={p.key}
               type="button"
+              role="tab"
+              aria-selected={isActive}
+              title={`${p.label} · ${p.endpoint}`}
               onClick={() => onSelect(p.key)}
-              className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+              className={`flex items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-medium transition-all duration-150 active:scale-[0.98] ${
                 isActive
-                  ? 'border border-slate-200 bg-white text-zinc-900 shadow-sm dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-100'
-                  : 'border border-transparent text-slate-500 hover:text-slate-800 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  ? 'border border-slate-200/90 bg-white text-zinc-900 shadow-sm dark:border-zinc-700/90 dark:bg-zinc-800 dark:text-zinc-50'
+                  : 'border border-transparent text-slate-500 hover:bg-slate-100/70 hover:text-slate-800 dark:text-zinc-400 dark:hover:bg-zinc-800/60 dark:hover:text-zinc-100'
               }`}
             >
-              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: p.color }} />
+              <span
+                className="h-2 w-2 rounded-full transition-shadow"
+                style={{
+                  backgroundColor: p.color,
+                  boxShadow: isActive ? `0 0 0 3px ${p.color}28` : undefined,
+                }}
+              />
               <span>{p.label}</span>
             </button>
           );

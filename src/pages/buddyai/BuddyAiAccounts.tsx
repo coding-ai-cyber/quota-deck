@@ -16,6 +16,7 @@ import {
 import { listen } from '../../lib/tauri';
 import { Badge, EmptyState, Modal, Spinner } from '../../components/ui';
 import PageHeader from '../../components/PageHeader';
+import AccountToolbar from '../../components/AccountToolbar';
 import { api } from '../../lib/tauri';
 import { useAppStore } from '../../store';
 import { withMinDelay } from '../../lib/delay';
@@ -454,77 +455,82 @@ export default function BuddyAiAccounts() {
           </button>
         }
         actions={
-          <>
-            <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
-              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
-            </button>
-            <button className="btn-outline" onClick={() => void startOauth()} disabled={oauthBusy} title={oauthBusy ? 'OAuth 流程进行中…' : undefined}>
-              <Globe size={15} /> OAuth登录
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => {
-                // 导出全部：显式清空所选范围，沿用同一导出确认弹框
-                setExportIds(null);
-                // 审查修复（第5项）：每次打开导出弹框重置密码输入，避免残留上次的密码
-                setExportPwd('');
-                setExportPwd2('');
-                setExportOpen(true);
-              }}
-              disabled={!accounts || accounts.length === 0}
-              title="导出全部账号为 JSON（可选是否附带凭证副本）"
-            >
-              <Download size={15} /> 导出全部
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => importFileRef.current?.click()}
-              title="导入「导出账号」生成的 JSON（合并语义：同 id 跳过不覆盖）"
-            >
-              <Upload size={15} /> 导入账号
-            </button>
-            <input
-              ref={importFileRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void doImport(f);
-                e.target.value = '';
-              }}
-            />
-            <button className="btn-outline" onClick={() => setGroupOpen(true)} title="新建 / 重命名 / 换色 / 删除分组">
-              <FolderCog size={15} /> 分组管理
-            </button>
-            <button className="btn-outline" onClick={() => setTagsOpen(true)} title="共享标签管理（三池通用）">
-              <Tags size={15} /> 标签管理
-            </button>
-            {selected.size > 0 && (
-              <button
-                className="btn-outline inline-flex items-center gap-1.5"
-                onClick={() => {
-                  // 导出所选：把当前勾选固化为导出范围，沿用同一导出确认弹框；selected 保持不变
-                  setExportIds([...selected]);
+          <AccountToolbar
+            primary={{
+              label: 'OAuth 登录',
+              icon: <Globe size={14} />,
+              onClick: () => void startOauth(),
+              disabled: oauthBusy,
+              title: oauthBusy ? 'OAuth 流程进行中…' : '通过 OAuth 授权登录添加账号',
+            }}
+            onRefresh={() => void refresh()}
+            refreshing={loading}
+            refreshTitle="刷新账号与积分"
+            group={{
+              onClick: () => setGroupOpen(true),
+              title: '新建 / 重命名 / 换色 / 删除分组',
+            }}
+            tags={{
+              onClick: () => setTagsOpen(true),
+              title: '共享标签管理（各池通用）',
+            }}
+            moreItems={[
+              {
+                label: '导入账号',
+                icon: <Upload size={14} />,
+                onClick: () => importFileRef.current?.click(),
+                title: '导入「导出账号」生成的 JSON（合并语义：同 id 跳过不覆盖）',
+              },
+              {
+                label: '导出全部',
+                icon: <Download size={14} />,
+                onClick: () => {
+                  setExportIds(null);
                   setExportPwd('');
                   setExportPwd2('');
                   setExportOpen(true);
-                }}
-                title="仅导出当前勾选的账号"
-              >
-                <Download size={15} /> 导出所选（{selected.size}）
-              </button>
-            )}
-            {selected.size > 0 && (
-              <button
-                className="btn-outline inline-flex items-center gap-1.5 text-red-500"
-                onClick={() => setConfirmTarget({ kind: 'remove-batch', ids: [...selected] })}
-              >
-                <Trash2 size={15} /> 批量移除（{selected.size}）
-              </button>
-            )}
-          </>
+                },
+                disabled: !accounts || accounts.length === 0,
+                title: '导出全部账号为 JSON（可选是否附带凭证副本）',
+              },
+            ]}
+            extra={
+              selected.size > 0 ? (
+                <>
+                  <button
+                    className="btn-outline h-9 px-3 text-xs"
+                    onClick={() => {
+                      setExportIds([...selected]);
+                      setExportPwd('');
+                      setExportPwd2('');
+                      setExportOpen(true);
+                    }}
+                    title="仅导出当前勾选的账号"
+                  >
+                    <Download size={14} /> 导出所选（{selected.size}）
+                  </button>
+                  <button
+                    className="btn-outline h-9 px-3 text-xs text-red-500"
+                    onClick={() => setConfirmTarget({ kind: 'remove-batch', ids: [...selected] })}
+                  >
+                    <Trash2 size={14} /> 批量移除（{selected.size}）
+                  </button>
+                </>
+              ) : undefined
+            }
+          />
         }
+      />
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void doImport(f);
+          e.target.value = '';
+        }}
       />
 
       {/* 切换/保存进度面板 + 目标端菜单：桌面专属（客户端快照语义），Docker 裁剪 */}

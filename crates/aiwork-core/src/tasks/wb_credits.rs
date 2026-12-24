@@ -1112,16 +1112,7 @@ pub fn fetch_credits(state: &AppState, user_id: Option<&str>, fresh: bool) -> Re
     let fetched_ts = cache.get("fetched_ts").and_then(Value::as_f64).unwrap_or(0.0);
     let cache_ok = fetched_ts > 0.0;
 
-    if !fresh && cache_ok && now_secs() - fetched_ts < CACHE_TTL_SECS {
-        let cached_accounts = cache.get("accounts").cloned().unwrap_or(json!([]));
-        let accounts = match user_id {
-            Some(uid) => filter_accounts(cached_accounts, uid, "user_id"),
-            None => cached_accounts,
-        };
-        return Ok(json!({"ok": true, "cached": true, "accounts": accounts}));
-    }
-
-    let pool: Value = crate::store::docs::wb_pool_load(&crate::store::db(&state.data_dir));
+    let pool: Value = crate::store::docs::wb_pool_load(&store);
     let mut accounts: Vec<Value> = pool
         .get("accounts")
         .and_then(Value::as_array)
@@ -1129,6 +1120,30 @@ pub fn fetch_credits(state: &AppState, user_id: Option<&str>, fresh: bool) -> Re
         .unwrap_or_default();
     if let Some(uid) = user_id {
         accounts.retain(|a| a.get("id").and_then(Value::as_str) == Some(uid));
+    }
+
+    if !fresh && cache_ok && now_secs() - fetched_ts < CACHE_TTL_SECS {
+        let cached_accounts = cache.get("accounts").cloned().unwrap_or(json!([]));
+        let filtered = match user_id {
+            Some(uid) => filter_accounts(cached_accounts, uid, "user_id"),
+            None => cached_accounts,
+        };
+        // 缓存为空或缺少新入池账号时不短路命中，避免刚扫码入池后在 TTL 内一直返回空/残缺积分
+        let cached_ids: std::collections::HashSet<&str> = filtered
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a.get("user_id").and_then(Value::as_str))
+            .collect();
+        let all_present = accounts.iter().all(|a| {
+            a.get("id")
+                .and_then(Value::as_str)
+                .map_or(false, |id| cached_ids.contains(id))
+        });
+        let filtered_empty = filtered.as_array().map(|a| a.is_empty()).unwrap_or(true);
+        if all_present && (!filtered_empty || accounts.is_empty()) {
+            return Ok(json!({"ok": true, "cached": true, "accounts": filtered}));
+        }
     }
 
     let t_all = std::time::Instant::now();
@@ -1183,7 +1198,8 @@ pub fn fetch_credits(state: &AppState, user_id: Option<&str>, fresh: bool) -> Re
     // 单账号过滤路径（user_id=Some）不回写——结果只是池级缓存的子集（目标账号
     // 不存在时为空集），回写会在 TTL 内把池级缓存污染成残缺/空列表，
     // 之后不带 uid 的池级查询会命中并返回空账号
-    if user_id.is_none() && (any_ok || results.is_empty()) {
+    // 空池不写入空缓存（避免新入池账号在 TTL 内命中空列表）
+    if user_id.is_none() && any_ok {
         let _ = store.kv_set(
             "workbuddy_credits_cache",
             &json!({
@@ -1817,6 +1833,32 @@ mod wb_credits_tests {
             &json!({"fetched_ts": now_secs(), "accounts": []}),
         );
         assert!(stale_reply(&st, None).is_none());
+        let _ = std::fs::remove_dir_all(&st.data_dir);
+    }
+
+    #[test]
+    fn empty_pool_does_not_poison_credits_cache() {
+        let st = temp_state("empty_cache_guard");
+        let store = crate::store::db(&st.data_dir);
+        let out = fetch_credits(&st, None, false).expect("empty pool ok");
+        assert_eq!(out["accounts"].as_array().unwrap().len(), 0);
+        let cached: Value = store.kv_get("workbuddy_credits_cache");
+        assert!(
+            cached.get("fetched_ts").is_none(),
+            "空池不应写入 10min 空缓存"
+        );
+        // 已有空缓存时若池内出现账号，不应再短路返回空 cached 结果
+        let _ = store.kv_set(
+            "workbuddy_credits_cache",
+            &json!({"fetched_ts": now_secs(), "accounts": []}),
+        );
+        let _ = crate::store::docs::wb_pool_save(
+            &store,
+            &json!({"accounts": [{"id": "wb-new", "nickname": "n"}]}),
+        );
+        let out2 = fetch_credits(&st, None, false).expect("bypass empty cache");
+        assert_eq!(out2["cached"], json!(false), "新入池账号应绕过空缓存重拉");
+        assert_eq!(out2["accounts"].as_array().unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(&st.data_dir);
     }
 }

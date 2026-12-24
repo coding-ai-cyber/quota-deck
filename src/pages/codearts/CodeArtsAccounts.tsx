@@ -20,6 +20,7 @@ import {
   Users,
 } from 'lucide-react';
 import PageHeader from '../../components/PageHeader';
+import AccountToolbar from '../../components/AccountToolbar';
 import AccountSelectionBar from '../../components/AccountSelectionBar';
 import BatchDeleteConfirmModal from '../../components/BatchDeleteConfirmModal';
 import { Badge, EmptyState, Modal } from '../../components/ui';
@@ -577,65 +578,61 @@ export default function CodeArtsAccounts() {
           </button>
         }
         actions={
-          <>
-            <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
-              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
-            </button>
-            <button className="btn-outline" onClick={() => void startOAuth()} disabled={oauthRunning}>
-              <KeyRound size={15} /> OAuth 登录
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => void renewCredentials()}
-              disabled={renewing}
-              title="立即执行一轮 OAuth 凭据续期（临期账号提前换新；调度间隔之外的按需兜底）"
-            >
-              {renewing ? <Loader2 size={15} className="animate-spin" /> : <ShieldCheck size={15} />} 刷新凭据
-            </button>
-            {/* 录入 AK/SK 与其他操作按钮统一 outline 风格（primary 仅保留弹框主操作） */}
-            <button className="btn-outline" onClick={() => setShowImport(true)}>
-              <UserPlus size={15} /> 录入 AK/SK
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => {
+          <AccountToolbar
+            primary={{
+              label: 'OAuth 登录',
+              icon: <KeyRound size={14} />,
+              onClick: () => void startOAuth(),
+              disabled: oauthRunning,
+              title: '华为云 OAuth 登录',
+            }}
+            secondary={{
+              label: '录入 AK/SK',
+              icon: <UserPlus size={14} />,
+              onClick: () => setShowImport(true),
+              title: '手工录入 AK/SK',
+            }}
+            onRefresh={() => void refresh()}
+            refreshing={loading}
+            refreshTitle="刷新账号与积分"
+            group={{
+              onClick: () => {
+                setGroupOpen(true);
+                setPoolBadges(computePoolBadges(groups));
+              },
+              title: '管理账号分组（各池共享）',
+            }}
+            tags={{
+              onClick: () => {
                 setTagsOpen(true);
                 void refreshTags();
-              }}
-              title="管理账号标签（各池共享）"
-            >
-              <Tags size={15} /> 标签管理
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => exportAccounts()}
-              disabled={exporting}
-              title="导出所有账号为 JSON 文件（含明文凭据）"
-            >
-              {exporting ? <Loader2 size={15} className="animate-spin" /> : <Download size={15} />}{' '}
-              导出账号
-            </button>
-            <button
-              className={fileImporting ? 'btn-outline cursor-not-allowed opacity-60' : 'btn-outline'}
-              onClick={() => void importAccounts()}
-              disabled={fileImporting}
-              title="从导出的 JSON 文件导入账号（预览勾选，自动去重）"
-            >
-              {fileImporting ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />}{' '}
-              导入账号
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => {
-                setGroupOpen(true);
-                // 池来源徽标：共享分组各池成员并集按前缀统计
-                setPoolBadges(computePoolBadges(groups));
-              }}
-              title="管理账号分组（各池共享）"
-            >
-              <Tags size={15} /> 分组管理
-            </button>
-          </>
+              },
+              title: '管理账号标签（各池共享）',
+            }}
+            moreItems={[
+              {
+                label: '刷新凭据',
+                icon: renewing ? <Loader2 size={14} className="animate-spin" /> : <ShieldCheck size={14} />,
+                onClick: () => void renewCredentials(),
+                disabled: renewing,
+                title: '立即执行一轮 OAuth 凭据续期（临期账号提前换新；调度间隔之外的按需兜底）',
+              },
+              {
+                label: '导入账号',
+                icon: fileImporting ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />,
+                onClick: () => void importAccounts(),
+                disabled: fileImporting,
+                title: '从导出的 JSON 文件导入账号（预览勾选，自动去重）',
+              },
+              {
+                label: '导出账号',
+                icon: exporting ? <Loader2 size={14} className="animate-spin" /> : <Download size={14} />,
+                onClick: () => exportAccounts(),
+                disabled: exporting,
+                title: '导出所有账号为 JSON 文件（含明文凭据）',
+              },
+            ]}
+          />
         }
       />
 

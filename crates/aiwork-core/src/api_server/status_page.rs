@@ -18,9 +18,9 @@ pub const STATUS_PAGE_HTML: &str = r#"<!doctype html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>AI Work 助手 · API 网关状态</title>
+<title>QuotaDeck · API 网关状态</title>
 <style>
-:root { color-scheme: dark; --bg:#0f172a; --card:#1e293b; --line:#334155; --fg:#e2e8f0; --mut:#94a3b8; --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --acc:#38bdf8; }
+:root { color-scheme: dark; --bg:#09090b; --card:#18181b; --line:#27272a; --fg:#f4f4f5; --mut:#a1a1aa; --ok:#34d399; --warn:#fbbf24; --bad:#f87171; --acc:#818cf8; }
 * { box-sizing:border-box; margin:0; }
 body { background:var(--bg); color:var(--fg); font:14px/1.6 system-ui,"Segoe UI","Microsoft YaHei",sans-serif; padding:24px; max-width:1080px; margin:0 auto; }
 h1 { font-size:20px; margin-bottom:4px; }
@@ -68,7 +68,7 @@ th { color:var(--mut); font-weight:500; }
 </head>
 <body>
 <h1><span class="dot" id="dot"></span>API 网关状态</h1>
-<div class="sub">AI Work 助手 · 数据每 5 秒自动刷新 · <a href="/">管理面入口 /</a></div>
+<div class="sub">QuotaDeck · 数据每 5 秒自动刷新 · <a href="/">管理面入口 /</a></div>
 
 <div id="keybox">
   <input id="apikey" type="password" placeholder="填入网关 API Key 查看账号明细 / 模型目录（仅存本机 sessionStorage）">

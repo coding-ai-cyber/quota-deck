@@ -105,26 +105,26 @@ body {
   text-rendering: optimizeLegibility;
 }
 
-/* 选区色：跟随主题的中性强调（浅色石墨 / 深色随 zinc 变量） */
+/* 选区色：跟随品牌靛蓝强调 */
 ::selection {
-  background: rgba(113, 113, 122, 0.22);
+  background: rgba(99, 102, 241, 0.18);
 }
 html.dark ::selection {
-  background: rgba(212, 212, 216, 0.24);
+  background: rgba(129, 140, 248, 0.28);
 }
 
-/* 键盘导航焦点环：仅 focus-visible（鼠标点击不打扰），随主题中性色 */
+/* 键盘导航焦点环：仅 focus-visible（鼠标点击不打扰） */
 button:focus-visible,
 a:focus-visible,
 [role='button']:focus-visible,
 [role='tab']:focus-visible {
-  outline: 2px solid rgba(113, 113, 122, 0.65);
+  outline: 2px solid rgba(99, 102, 241, 0.55);
   outline-offset: 2px;
   border-radius: 8px;
 }
 html.dark button:focus-visible,
 html.dark a:focus-visible {
-  outline-color: rgba(212, 212, 216, 0.7);
+  outline-color: rgba(129, 140, 248, 0.7);
 }
 
 /* 滚动条（简约风）。issue #172：8px + 35% 透明度在深色主题下与背景对比度
@@ -142,37 +142,75 @@ html.dark a:focus-visible {
   background: rgba(130, 130, 150, 0.7);
 }
 
+/* ---------- 表面纹理与氛围背景（兼容浅/深色与全部 6 套主题） ---------- */
+
+.app-canvas {
+  background-color: rgb(var(--c-slate-50));
+  background-image:
+    radial-gradient(64rem 34rem at 10% -8%, rgba(99, 102, 241, 0.09), transparent 60%),
+    radial-gradient(52rem 28rem at 92% -4%, rgba(14, 165, 233, 0.07), transparent 58%),
+    radial-gradient(rgba(15, 23, 42, 0.04) 1px, transparent 1px);
+  background-size: auto, auto, 24px 24px;
+}
+html.dark .app-canvas {
+  background-color: rgb(var(--c-zinc-950));
+  background-image:
+    radial-gradient(68rem 36rem at 12% -10%, rgba(99, 102, 241, 0.14), transparent 60%),
+    radial-gradient(52rem 30rem at 88% -6%, rgba(14, 165, 233, 0.09), transparent 58%),
+    radial-gradient(rgba(255, 255, 255, 0.032) 1px, transparent 1px);
+  background-size: auto, auto, 24px 24px;
+}
+
+.login-grid {
+  background-image:
+    linear-gradient(to right, rgba(255, 255, 255, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0.045) 1px, transparent 1px);
+  background-size: 32px 32px;
+  mask-image: radial-gradient(ellipse 85% 75% at 50% 42%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 85% 75% at 50% 42%, #000 35%, transparent 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
 @layer components {
   .card {
-    @apply rounded-2xl border border-slate-200/70 bg-white shadow-soft transition-[box-shadow,transform] duration-200 dark:border-zinc-800 dark:bg-zinc-900/80;
+    @apply rounded-2xl border border-slate-200/80 bg-white/95 shadow-soft backdrop-blur-sm transition-[box-shadow,border-color,transform] duration-200 dark:border-zinc-800/90 dark:bg-zinc-900/75;
   }
   .btn {
-    @apply inline-flex select-none items-center justify-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
+    @apply inline-flex select-none items-center justify-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-2 text-sm font-medium transition-all duration-150 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
   }
   .btn-primary {
-    @apply btn bg-zinc-900 text-white shadow-soft hover:bg-zinc-800 active:bg-black dark:bg-white dark:text-zinc-900 dark:hover:bg-zinc-200 dark:active:bg-white;
+    @apply btn bg-gradient-to-b from-brand-500 to-brand-600 text-white shadow-sm ring-1 ring-inset ring-white/15 hover:from-brand-400 hover:to-brand-500 hover:shadow-soft active:from-brand-600 active:to-brand-700 disabled:from-slate-300 disabled:to-slate-300 disabled:text-slate-500 disabled:opacity-70 disabled:ring-0 dark:disabled:from-zinc-800 dark:disabled:to-zinc-800 dark:disabled:text-zinc-500;
   }
   .btn-ghost {
-    @apply btn text-slate-600 hover:bg-slate-100 dark:text-zinc-300 dark:hover:bg-zinc-800;
+    @apply btn text-slate-600 hover:bg-slate-100/90 hover:text-slate-900 dark:text-zinc-300 dark:hover:bg-zinc-800/80 dark:hover:text-zinc-100;
   }
   .btn-outline {
-    @apply btn border border-slate-300 text-slate-700 hover:bg-slate-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800;
+    @apply btn border border-slate-200/90 bg-white/80 text-slate-700 hover:border-slate-300 hover:bg-slate-50 dark:border-zinc-700/90 dark:bg-zinc-900/60 dark:text-zinc-200 dark:hover:border-zinc-600 dark:hover:bg-zinc-800/80;
   }
   .btn-danger {
-    @apply btn bg-rose-600 text-white hover:bg-rose-500 active:bg-rose-700;
+    @apply btn bg-rose-600 text-white shadow-sm hover:bg-rose-500 active:bg-rose-700;
   }
   .input {
-    @apply w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 outline-none transition focus:border-zinc-500 focus:ring-2 focus:ring-zinc-500/20 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100;
+    @apply w-full rounded-xl border border-slate-200/90 bg-white/95 px-3 py-2 text-sm text-slate-900 shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] outline-none transition placeholder:text-slate-400 hover:border-slate-300 focus:border-brand-500 focus:ring-4 focus:ring-brand-500/15 dark:border-zinc-700/90 dark:bg-zinc-950/60 dark:text-zinc-100 dark:placeholder:text-zinc-500 dark:hover:border-zinc-600 dark:focus:border-brand-400 dark:focus:ring-brand-400/20;
   }
   .label {
-    @apply mb-1 block text-xs font-medium text-slate-500 dark:text-zinc-400;
+    @apply mb-1.5 block text-xs font-medium text-slate-600 dark:text-zinc-400;
   }
   .chip {
-    @apply inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium;
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
   }
   /* 可交互卡片悬浮反馈（配合 cursor-pointer 使用；静态卡不加） */
   .card-hover {
-    @apply cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:shadow-soft-lg;
+    @apply cursor-pointer transition-all duration-200 hover:-translate-y-0.5 hover:border-slate-300/90 hover:shadow-soft-lg dark:hover:border-zinc-700;
   }
   /* 数据表行悬浮反馈（统一 Logs 表既有手感，浅色 slate-50 / 深色 zinc-800/40） */
   .row-hover {

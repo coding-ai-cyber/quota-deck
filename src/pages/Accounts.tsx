@@ -18,6 +18,7 @@ import {
   Zap,
 } from 'lucide-react';
 import PageHeader from '../components/PageHeader';
+import AccountToolbar from '../components/AccountToolbar';
 import AccountSelectionBar from '../components/AccountSelectionBar';
 import BatchDeleteConfirmModal from '../components/BatchDeleteConfirmModal';
 import { Badge, EmptyState, Modal } from '../components/ui';
@@ -419,45 +420,52 @@ export default function Accounts() {
           </button>
         }
         actions={
-          <>
-            <button onClick={() => void onRefresh()} disabled={refreshBusy} className="btn-outline" title="刷新账号列表与积分数据">
-              {refreshBusy ? <Loader2 size={15} className="animate-spin" /> : <RefreshCw size={15} />} 刷新
-            </button>
-            <button onClick={() => setOAuthOpen(true)} className="btn-outline" title="通过 OAuth 授权登录添加账号">
-              <Globe size={15} /> OAuth 登录
-            </button>
-            <button onClick={() => setAddOpen(true)} className="btn-outline" title="手动粘贴 JWT 添加账号">
-              <Plus size={15} /> 添加账号
-            </button>
-            <button onClick={() => exportAccounts()} className="btn-outline" title="导出所有账号为 JSON 文件">
-              <Download size={15} /> 导出账号
-            </button>
-            <button
-              onClick={() => importInputRef.current?.click()}
-              disabled={importing}
-              className={importing ? 'btn-outline cursor-not-allowed opacity-60' : 'btn-outline'}
-              title="从导出的 JSON 文件导入账号（自动去重）"
-            >
-              {importing ? <Loader2 size={15} className="animate-spin" /> : <Upload size={15} />} 导入账号
-            </button>
-            <button
-              onClick={() => {
+          <AccountToolbar
+            primary={{
+              label: 'OAuth 登录',
+              icon: <Globe size={14} />,
+              onClick: () => setOAuthOpen(true),
+              title: '通过 OAuth 授权登录添加账号',
+            }}
+            secondary={{
+              label: '添加账号',
+              icon: <Plus size={14} />,
+              onClick: () => setAddOpen(true),
+              title: '手动粘贴 JWT 添加账号',
+            }}
+            onRefresh={() => void onRefresh()}
+            refreshing={refreshBusy}
+            refreshTitle="刷新账号列表与积分数据"
+            group={{
+              onClick: () => {
                 setGroupOpen(true);
-                // 池来源徽标：共享分组三池成员并集按前缀统计（可选增强，失败静默）
                 api.groups
                   .sharedList()
                   .then((defs) => setPoolBadges(computePoolBadges(defs)))
                   .catch(() => {});
-              }}
-              className="btn-outline"
-              title="管理账号分组"
-            >
-              <Tags size={15} /> 分组管理
-            </button>
-            <button onClick={() => void refreshTags().then(() => setTagsOpen(true))} className="btn-outline" title="管理共享标签（三池通用）">
-              <Tag size={15} /> 标签管理
-            </button>
-          </>
+              },
+              title: '管理账号分组',
+            }}
+            tags={{
+              onClick: () => void refreshTags().then(() => setTagsOpen(true)),
+              title: '管理共享标签（各池通用）',
+            }}
+            moreItems={[
+              {
+                label: '导入账号',
+                icon: importing ? <Loader2 size={14} className="animate-spin" /> : <Upload size={14} />,
+                onClick: () => importInputRef.current?.click(),
+                disabled: importing,
+                title: '从导出的 JSON 文件导入账号（自动去重）',
+              },
+              {
+                label: '导出账号',
+                icon: <Download size={14} />,
+                onClick: () => exportAccounts(),
+                title: '导出所有账号为 JSON 文件',
+              },
+            ]}
+          />
         }
       />
 

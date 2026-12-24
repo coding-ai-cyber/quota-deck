@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { useMemo } from 'react';
 import PageHeader from '../../components/PageHeader';
+import AccountToolbar from '../../components/AccountToolbar';
 import AccountSelectionBar from '../../components/AccountSelectionBar';
 import BatchDeleteConfirmModal from '../../components/BatchDeleteConfirmModal';
 import { Badge, EmptyState, Modal, Spinner } from '../../components/ui';
@@ -220,7 +221,7 @@ export default function BuddyAccounts() {
     if (selectedAccounts.length > 0) setBatchDeleteOpen(true);
   };
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (forceFresh = false) => {
     const seq = ++refreshSeqRef.current;
     setLoading(true);
     try {
@@ -231,17 +232,16 @@ export default function BuddyAccounts() {
       reloadGroups();
       // 共享标签（失败静默：标签 chips 缺失不阻断列表）
       reloadTags();
-      // 积分缓存查询（≥5min 缓存，失败不阻断列表展示）
+      // 积分缓存查询（首次进入走 10min 缓存；手动刷新/新入池强制拉新）
       api.workbuddy
-        .creditsFetch()
+        .creditsFetch(undefined, forceFresh)
         .then((r: WbCreditsResult) => {
           if (seq !== refreshSeqRef.current) return;
           const m = new Map<string, WbCreditPackage[]>();
           for (const a of r.accounts) m.set(a.user_id, a.packages ?? []);
           setCredits(m);
-          // 套餐回填发生在积分拉取链路（payment-type → edition_type，仅补空）：
-          // 静默重取列表刷新会员套餐列（有新回填时才与原列表不同，无副作用）
-          if (accs.some((a) => !a.edition_type)) {
+          // 强刷、缺套餐或缺余额时重拉账号列表，确保回写的 credits_balance / edition_type 立即呈现
+          if (forceFresh || accs.some((a) => !a.edition_type || a.credits_balance == null)) {
             api.workbuddy
               .accountsList()
               .then((fresh) => {
@@ -310,7 +310,7 @@ export default function BuddyAccounts() {
         setOauthStage('success');
         setOauthMessage(e.payload.message);
         pushToast('success', e.payload.message);
-        void refresh();
+        void refresh(true);
         setTimeout(() => setOauthOpen(false), 1200);
       } else {
         setOauthStage('error');
@@ -393,7 +393,7 @@ export default function BuddyAccounts() {
       const view = await withMinDelay(api.workbuddy.accountImportAuth(name), 1000);
       pushToast('success', `账号「${view.nickname || view.id}」已入池`);
       setScanPreview(null);
-      await refresh();
+      await refresh(true);
     } catch (err) {
       pushToast('error', `导入失败：${String(err)}`);
     } finally {
@@ -588,7 +588,7 @@ export default function BuddyAccounts() {
           .join('；');
         pushToast('warn', `${r.rejected.length} 条被拒绝导入：${head}${r.rejected.length > 3 ? '…' : ''}`);
       }
-      await refresh();
+      await refresh(true);
     } catch (err) {
       pushToast('error', `导入失败：${String(err)}`);
     } finally {
@@ -611,69 +611,70 @@ export default function BuddyAccounts() {
           </button>
         }
         actions={
-          <>
-            <button onClick={() => void refresh()} className="btn-outline" disabled={loading}>
-              <RefreshCw size={15} className={loading ? 'animate-spin' : ''} /> 刷新
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => void startOauth()}
-              disabled={oauthBusy}
-              title={oauthBusy ? '扫码流程进行中…' : undefined}
-            >
-              <Globe size={15} /> OAuth登录
-            </button>
-            <button className="btn-outline" onClick={() => void importFromAuth()} disabled={importing}>
-              {importing ? <Spinner /> : <ScanSearch size={15} />} 扫描本机账号
-            </button>
-            <button className="btn-outline" onClick={exportPool} disabled={accounts.length === 0}>
-              <Download size={15} /> 导出账号
-            </button>
-            <button
-              className="btn-outline"
-              onClick={() => importFileRef.current?.click()}
-              disabled={importingBackup}
-              title={importingBackup ? '正在导入备份…' : undefined}
-            >
-              {importingBackup ? <Spinner /> : <Upload size={15} />} 导入账号
-            </button>
-            <input
-              ref={importFileRef}
-              type="file"
-              accept=".json,application/json"
-              className="hidden"
-              onChange={(e) => {
-                const f = e.target.files?.[0];
-                if (f) void importBackupFile(f);
-                e.target.value = '';
-              }}
-            />
-            <button
-              onClick={() => {
+          <AccountToolbar
+            primary={{
+              label: 'OAuth 登录',
+              icon: <Globe size={14} />,
+              onClick: () => void startOauth(),
+              disabled: oauthBusy,
+              title: oauthBusy ? '扫码流程进行中…' : '通过 OAuth 授权登录添加账号',
+            }}
+            secondary={{
+              label: '扫描本机',
+              icon: importing ? <Spinner /> : <ScanSearch size={14} />,
+              onClick: () => void importFromAuth(),
+              disabled: importing,
+              title: '扫描本机账号',
+            }}
+            onRefresh={() => void refresh(true)}
+            refreshing={loading}
+            refreshTitle="刷新账号与最新积分"
+            group={{
+              onClick: () => {
                 setGroupOpen(true);
-                // 池来源徽标：共享分组三池成员并集按前缀统计（可选增强，失败静默）
                 api.groups
                   .sharedList()
                   .then((defs) => setPoolBadges(computePoolBadges(defs)))
                   .catch(() => {});
-              }}
-              className="btn-outline"
-              title="管理账号分组"
-            >
-              <FolderCog size={15} /> 分组管理
-            </button>
-            <button
-              onClick={() => {
+              },
+              title: '管理账号分组',
+            }}
+            tags={{
+              onClick: () => {
                 reloadTags();
                 setTagsOpen(true);
-              }}
-              className="btn-outline"
-              title="管理共享标签（三池通用）"
-            >
-              <Tags size={15} /> 标签管理
-            </button>
-          </>
+              },
+              title: '管理共享标签（各池通用）',
+            }}
+            moreItems={[
+              {
+                label: '导入账号',
+                icon: importingBackup ? <Spinner /> : <Upload size={14} />,
+                onClick: () => importFileRef.current?.click(),
+                disabled: importingBackup,
+                title: importingBackup ? '正在导入备份…' : '导入账号备份 JSON',
+              },
+              {
+                label: '导出账号',
+                icon: <Download size={14} />,
+                onClick: exportPool,
+                disabled: accounts.length === 0,
+                title: '导出所有账号为 JSON 文件',
+              },
+            ]}
+          />
         }
+      />
+      <input
+        ref={importFileRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          if (f) void importBackupFile(f);
+          e.target.value = '';
+        }}
       />
 
       {/* 分组过滤 chips（对齐 Trae 账号管理） */}

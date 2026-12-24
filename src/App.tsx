@@ -38,6 +38,7 @@ import BuddyAiCredits from './pages/buddyai/BuddyAiCredits';
 import BuddyAiApiService from './pages/buddyai/BuddyAiApiService';
 import BuddyAiSettings from './pages/buddyai/BuddyAiSettings';
 import ApiManagerModal from './components/api/ApiManagerModal';
+import { BrandMark } from './components/BrandMark';
 
 function renderSection(
   section: UnifiedSection,
@@ -154,10 +155,13 @@ export default function App() {
 
   if (!ready) {
     return (
-      <div className="flex h-full items-center justify-center bg-slate-100 dark:bg-zinc-950">
-        <div className="flex flex-col items-center gap-3">
-          <div className="h-8 w-8 animate-spin rounded-full border-3 border-zinc-400 border-t-transparent" />
-          <span className="text-sm text-slate-500">正在加载…</span>
+      <div className="app-canvas flex h-full items-center justify-center">
+        <div className="flex flex-col items-center gap-4">
+          <BrandMark size={44} iconSize={24} />
+          <div className="flex items-center gap-2 text-sm text-slate-500 dark:text-zinc-400">
+            <span className="h-3.5 w-3.5 animate-spin rounded-full border-2 border-slate-300 border-t-zinc-800 dark:border-zinc-700 dark:border-t-zinc-200" />
+            <span>正在加载 QuotaDeck…</span>
+          </div>
         </div>
       </div>
     );
@@ -178,22 +182,23 @@ export default function App() {
     : visiblePlatforms[0]?.key ?? 'trae';
 
   return (
-    <div className="flex h-full flex-col bg-slate-100 text-slate-800 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="app-canvas flex h-full flex-col text-slate-800 dark:text-zinc-100">
       <div className="min-h-0 flex-1 overflow-x-auto">
         <div className="flex h-full min-w-[var(--app-min-width)]">
           <div className="hidden md:block">
             <Sidebar view={view} onSelectSection={handleSelectSection} />
           </div>
-          <div className="fixed inset-x-0 top-0 z-30 flex h-12 items-center gap-2 border-b border-slate-200 bg-white/95 px-3 backdrop-blur md:hidden dark:border-zinc-800 dark:bg-zinc-950/95">
+          <div className="fixed inset-x-0 top-0 z-30 flex h-12 items-center gap-2.5 border-b border-slate-200/80 bg-white/90 px-3 backdrop-blur-md md:hidden dark:border-zinc-800/90 dark:bg-zinc-950/90">
             <button
               type="button"
               aria-label="打开菜单"
               onClick={() => setDrawerOpen(true)}
-              className="rounded-lg p-2 text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
+              className="rounded-lg p-1.5 text-slate-600 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800"
             >
               <Menu size={20} />
             </button>
-            <span className="text-sm font-medium">QuotaDeck</span>
+            <BrandMark size={24} iconSize={14} />
+            <span className="text-sm font-semibold tracking-tight">QuotaDeck</span>
           </div>
           {drawerOpen && (
             <div className="fixed inset-0 z-40 md:hidden" role="dialog" aria-modal="true">
