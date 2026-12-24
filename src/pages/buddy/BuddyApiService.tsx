@@ -499,8 +499,8 @@ export default function BuddyApiService() {
   return (
     <div className="animate-fade-in">
       <PageHeader
-        title="Buddy · 资源调度"
-        desc="服务资源池管理 · 上游开关与模型目录 · 资源提供给API网关使用"
+        title="Buddy 国内 · 资源调度"
+        desc="服务资源池管理 · 上游开关与模型目录"
         actions={
           <button className="btn-outline" onClick={() => void refresh()} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} /> 刷新
@@ -511,7 +511,7 @@ export default function BuddyApiService() {
       {/* 积分摘要条（六平台统一单行精简布局） */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
         <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
-          Buddy 积分
+          Buddy 国内积分
         </span>
         <span className="ml-auto text-slate-500 dark:text-zinc-400">
           总余额：

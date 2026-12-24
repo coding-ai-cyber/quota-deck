@@ -523,7 +523,7 @@ export default function CodeArtsApiService() {
     <div>
       <PageHeader
         title="CodeArts · 资源调度"
-        desc="华为云码道（国内站）AK/SK 账号池 · SDK-HMAC-SHA256 签名 · 资源提供给API网关使用"
+        desc="服务资源池管理 · 上游开关与模型目录"
         actions={
           <button className="btn-outline" onClick={() => void refreshStatus()}>
             <RefreshCw size={15} /> 刷新
@@ -532,13 +532,13 @@ export default function CodeArtsApiService() {
       />
 
       {/* 积分摘要条（六平台统一单行精简布局） */}
-      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-300/60 bg-sky-50/70 px-3.5 py-2 text-xs dark:border-sky-700/40 dark:bg-sky-900/10">
-        <span className="rounded bg-sky-200 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 dark:bg-sky-700/50 dark:text-sky-100">
-          CodeArts 套餐积分
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
+        <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
+          CodeArts 积分
         </span>
         <span className="ml-auto text-slate-500 dark:text-zinc-400">
           总余额：
-          <span className="font-bold tabular-nums text-sky-700 dark:text-sky-300">
+          <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
             {totalCredits.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
           </span>
         </span>
