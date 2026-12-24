@@ -220,13 +220,24 @@ fn parse_usage(b: &Value) -> UsageParsed {
     // 口径对齐 parse_big_model：已用完（remaining ≤ 0）、非激活（status 非空且非
     // ACTIVE）不进明细；expires_at 缺失/0 视为随订阅周期（plan_expires_at 兜底）。
     // 逐包与 addon 聚合并存——聚合供余额链路，逐包供到期日历
-    if let Some(arr) = q
-        .and_then(|v| {
+    let mut dedicated_sum = 0.0_f64;
+    let dedicated_arrs = [
+        q.and_then(|v| {
             v.get("dedicated_resource_packages")
                 .or_else(|| v.get("dedicatedResourcePackages"))
-        })
-        .and_then(Value::as_array)
-    {
+                .or_else(|| v.get("exclusivePackages"))
+                .or_else(|| v.get("resource_packages"))
+                .or_else(|| v.get("resourcePackages"))
+        }),
+        b.get("dedicatedResourcePackages")
+            .or_else(|| b.get("dedicated_resource_packages"))
+            .or_else(|| b.get("resourcePackages"))
+            .or_else(|| b.get("resource_packages")),
+    ];
+    for maybe_arr in dedicated_arrs {
+        let Some(arr) = maybe_arr.and_then(Value::as_array) else {
+            continue;
+        };
         for d in arr {
             let used = num_or_none(d.get("used"));
             // remaining 缺失时 total-used 推导并钳 0（同 quota_pair 负余额防护）
@@ -243,6 +254,7 @@ fn parse_usage(b: &Value) -> UsageParsed {
             if !status.is_empty() && status != "ACTIVE" {
                 continue;
             }
+            dedicated_sum += amount.unwrap_or(0.0);
             let exp_ms = d
                 .get("expires_at")
                 .or_else(|| d.get("expiresAt"))
@@ -276,8 +288,12 @@ fn parse_usage(b: &Value) -> UsageParsed {
                 "name": name,
             }));
         }
+        if !packages.iter().all(|p| p.get("source").and_then(Value::as_str) != Some("dedicated")) {
+            break;
+        }
     }
     // 宽容兜底：数组形态积分包（结构变更时尽力展示）
+    let mut fallback_pack_sum = 0.0_f64;
     if packages.is_empty() {
         for key in ["packages", "creditPackages", "credit_packages", "items", "resources"] {
             if let Some(arr) = fs_utils::dig(b, &[key]).and_then(Value::as_array) {
@@ -285,6 +301,9 @@ fn parse_usage(b: &Value) -> UsageParsed {
                     let amount = num_or_none(fs_utils::dig(p, &["amount", "remaining", "balance", "credits", "value"]));
                     let expire = s_of(fs_utils::dig(p, &["expireAt", "expire_at", "endAt", "end_at", "expiredAt", "expiresAt"]));
                     if amount.is_some() || !expire.is_empty() {
+                        if let Some(a) = amount.filter(|v| *v > 0.0) {
+                            fallback_pack_sum += a;
+                        }
                         packages.push(json!({ "amount": amount, "expire_at": expire, "source": s_of(fs_utils::dig(p, &["source", "type", "kind"])) }));
                     }
                 }
@@ -294,6 +313,14 @@ fn parse_usage(b: &Value) -> UsageParsed {
             }
         }
     }
+    // 将专属资源包（SOTA/resourcePackages）并入 total，避免国际版「套餐 0 + 资源包/专属包 > 0」被显示为 0
+    let (sota, _sota_used) = quota_pair(fs_utils::dig(b, &["sotaQuota", "sota_quota", "sotaCredits"]));
+    let extra = dedicated_sum + fallback_pack_sum + sota.unwrap_or(0.0);
+    let total = if extra > 0.0 {
+        Some(total.unwrap_or(0.0) + extra)
+    } else {
+        total
+    };
     UsageParsed { plan, plan_used, addon, addon_used, total, plan_expires_at, packages }
 }
 
@@ -469,7 +496,7 @@ fn fetch_account(
     let mut first_status: Option<u16> = None;
     let mut saw_non_json = false;
     let mut saw_unrecognized = false;
-    let mut hit: Option<(Value, UsageParsed)> = None;
+    let mut hit: Option<(&'static str, Value, UsageParsed)> = None;
     for path in usage_candidate_paths(creds.region) {
         let url = format!("{open_api}{path}");
         let (status, body, _raw) = qoder_common::get_json(agent, &url, &headers);
@@ -486,10 +513,19 @@ fn fetch_account(
             saw_unrecognized = true;
             continue;
         }
-        hit = Some((b, p));
-        break;
+        let cur_total = p.total.unwrap_or(0.0);
+        let replace = hit
+            .as_ref()
+            .is_none_or(|(_, _, prev)| cur_total > prev.total.unwrap_or(0.0));
+        if replace {
+            hit = Some((*path, b, p));
+        }
+        // 非 0 余额立即收口；Global 返回 0 时继续探测其余候选端点防漏掉资源包/SOTA 容器
+        if creds.region == qoder_common::QoderRegion::Cn || cur_total > 0.0 {
+            break;
+        }
     }
-    let Some((b, p)) = hit else {
+    let Some((hit_path, b, p)) = hit else {
         if saw_unrecognized {
             row["message"] = json!("usage 结构未识别（接口可能已变更）");
         } else if saw_non_json {
@@ -501,6 +537,23 @@ fn fetch_account(
         }
         return row;
     };
+    if creds.region == qoder_common::QoderRegion::Global && p.total.unwrap_or(0.0) <= 0.0 {
+        let top_keys: Vec<&str> = b
+            .as_object()
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        let inner_keys: Vec<&str> = b
+            .get("qoderUsage")
+            .and_then(Value::as_object)
+            .map(|m| m.keys().map(String::as_str).collect())
+            .unwrap_or_default();
+        fs_utils::app_log(
+            data_dir,
+            &format!(
+                "qoder_credits: Global 账号 {name} 余额解析为 0 (path={hit_path}, keys={top_keys:?}, qoderUsage_keys={inner_keys:?})"
+            ),
+        );
+    }
     row["ok"] = json!(true);
     row["plan_credits"] = json!(p.plan);
     row["plan_used"] = json!(p.plan_used);
@@ -1274,6 +1327,8 @@ mod tests {
         assert_eq!(p.packages[2]["expire_at"], json!(ms_to_date(1793190775403)));
         // expires_at=0 → 订阅周期（qoderUsage.expiresAt）兜底
         assert_eq!(p.packages[3]["expire_at"], json!(ms_to_date(1791673619906)));
+        // total 需计入 ACTIVE 专属/资源包余额（281 + 500 + 800 + 30 + 30 = 1641）
+        assert_eq!(p.total, Some(1641.0));
     }
 
     #[test]
