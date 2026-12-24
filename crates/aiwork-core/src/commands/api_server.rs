@@ -1998,6 +1998,85 @@ pub fn qoder_context_length_set(
     crate::api_server::context_window::qoder_set(&state.data_dir, &model, tokens)
 }
 
+/// 真实模型调用测活（管理面内部直调 `/v1/chat/completions` 处理函数，无需暴露 API Key）。
+/// 锁定目标池前缀，避免跨池静默兜底掩盖故障；只发 `max_tokens: 1, stream: false` 验证模型可响应。
+pub async fn api_model_probe(pool: String, model: String) -> Result<serde_json::Value, String> {
+    let prefix = match pool.trim().to_ascii_lowercase().as_str() {
+        "trae" => "trae",
+        "buddy" => "buddy",
+        "buddy-ai" => "buddy-ai",
+        "qoder" | "qoder-cn" => "qoder",
+        "qoder-global" => "qoder-global",
+        "codearts" => "codearts",
+        other => return Err(format!("不支持的测活池: {other}")),
+    };
+    let bare = model.trim();
+    if bare.is_empty() {
+        return Err("请先选择要测试的模型".into());
+    }
+    let bare = bare
+        .split_once('/')
+        .map(|(_, rest)| rest.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(bare);
+    let routed_model = format!("{prefix}/{bare}");
+    let Some(shared) = crate::api_server::runtime::gateway_shared() else {
+        return Err("网关运行态未就绪".into());
+    };
+    let payload = serde_json::json!({
+        "model": routed_model,
+        "messages": [{ "role": "user", "content": "hi" }],
+        "max_tokens": 1,
+        "stream": false,
+    });
+    let bytes = axum::body::Bytes::from(
+        serde_json::to_vec(&payload).map_err(|e| format!("构造测活请求失败: {e}"))?,
+    );
+    let started = std::time::Instant::now();
+    let resp = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        crate::api_server::routes::chat_completions(
+            axum::extract::State(shared),
+            None,
+            axum::http::HeaderMap::new(),
+            bytes,
+        ),
+    )
+    .await
+    .map_err(|_| "模型响应超时（>30s）".to_string())?;
+    let status = resp.status().as_u16();
+    let raw = axum::body::to_bytes(resp.into_body(), 32 * 1024)
+        .await
+        .map_err(|e| format!("读取模型响应失败: {e}"))?;
+    let ms = started.elapsed().as_millis() as u64;
+    let parsed: serde_json::Value = serde_json::from_slice(&raw).unwrap_or(serde_json::Value::Null);
+    let err_msg = parsed
+        .pointer("/error/message")
+        .and_then(|v| v.as_str())
+        .or_else(|| parsed.get("message").and_then(|v| v.as_str()))
+        .map(|s| s.chars().take(120).collect::<String>());
+    let has_choices = parsed
+        .get("choices")
+        .and_then(|v| v.as_array())
+        .map(|a| !a.is_empty())
+        .unwrap_or(false);
+    let ok = (200..300).contains(&status) && parsed.get("error").is_none() && has_choices;
+    let detail = if ok {
+        format!("{routed_model} · HTTP {status}（模型已响应）")
+    } else if let Some(msg) = err_msg {
+        format!("{routed_model} · HTTP {status}：{msg}")
+    } else {
+        format!("{routed_model} · HTTP {status}（无有效 choices）")
+    };
+    Ok(serde_json::json!({
+        "ok": ok,
+        "status": status,
+        "ms": ms,
+        "model": routed_model,
+        "detail": detail,
+    }))
+}
+
 // ==================== 单元测试：pool_set 合并语义（调度策略收口） ====================
 
 #[cfg(test)]

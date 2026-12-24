@@ -887,6 +887,12 @@ export const api = {
     // ---- 统一网关命令（Phase 1 §8.1）：统一模型目录 / 网关设置 ----
     unifiedModels: (availableOnly?: boolean) =>
       invoke<UnifiedModel[]>('api_unified_models', { availableOnly: availableOnly ?? null }),
+    // 真实模型调用测活（锁定目标池，max_tokens=1, stream=false；仅验证模型能否响应）
+    modelProbe: (pool: string, model: string) =>
+      invoke<{ ok: boolean; status: number; ms: number; model: string; detail: string }>(
+        'api_model_probe',
+        { pool, model },
+      ),
     // 池间调度节点链（dispatch_policy.json：nodes + per_model；strategy/priority/fallback 仅兼容保留）
     dispatchPolicyGet: () => invoke<DispatchPolicy>('dispatch_policy_get'),
     // 整对象替换（非 patch）：前端保存 nodes/per_model 时必须带回 priority 等隐藏旧字段；

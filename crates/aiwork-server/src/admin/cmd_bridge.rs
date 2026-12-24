@@ -555,6 +555,11 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let available_only = opt_arg(&args, "available_only")?;
             api_server_cmd::api_unified_models(state, available_only).and_then(to_json)
         }
+        "api_model_probe" => {
+            let pool: String = arg(&args, "pool")?;
+            let model: String = arg(&args, "model")?;
+            block_on_async(api_server_cmd::api_model_probe(pool, model)).and_then(to_json)
+        }
         "model_whitelist_get" => to_json(api_server_cmd::model_whitelist_get(state)),
         "model_whitelist_set" => {
             let models = arg(&args, "models")?;

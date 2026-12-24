@@ -30,6 +30,7 @@ import type {
   PoolStatus,
   QoderAccountView,
   QoderCheckinRecord,
+  UnifiedModel,
   WorkBuddyAccountView,
 } from '../types';
 
@@ -49,7 +50,7 @@ interface ProbeSlot {
   label: string;
 }
 
-const PROBE_STORAGE_KEY = 'quotadeck.health.real_probes.v2';
+const PROBE_STORAGE_KEY = 'quotadeck.health.model_probes.v3';
 
 function loadStoredProbes(): Record<string, ProbeSlot[]> {
   try {
@@ -297,6 +298,8 @@ export default function UnifiedOverview({
   const [dailyOk, setDailyOk] = useState<Record<string, number>>({});
   const [dailyFail, setDailyFail] = useState<Record<string, number>>({});
   const [recentLogs, setRecentLogs] = useState<ApiLogEntry[]>([]);
+  const [catalogModels, setCatalogModels] = useState<UnifiedModel[]>([]);
+  const [probeModelByPool, setProbeModelByPool] = useState<Record<string, string>>({});
   const [manualProbes, setManualProbes] = useState<Record<string, ProbeSlot[]>>(() => loadStoredProbes());
   const [probingKey, setProbingKey] = useState<string | null>(null);
   const [sweepTick, setSweepTick] = useState(0);
@@ -310,7 +313,7 @@ export default function UnifiedOverview({
     setLoading(true);
     try {
       await refreshTraeAccounts().catch(() => {});
-      const [wb, qd, ba, ca, pf, wbRecs, qdRecs, baRecs, caRecs, logsRes] = await Promise.all([
+      const [wb, qd, ba, ca, pf, wbRecs, qdRecs, baRecs, caRecs, logsRes, uModels] = await Promise.all([
         api.workbuddy.accountsList().catch(() => []),
         api.qoder.accountsList().catch(() => []),
         api.buddyai.accountsList().catch(() => []),
@@ -321,6 +324,7 @@ export default function UnifiedOverview({
         api.buddyai.checkinResults(30).catch(() => []),
         api.codearts.checkinResults(30).catch(() => []),
         api.apiServer.logsRecent({ days: 7, pageSize: 200 }).catch(() => null),
+        api.apiServer.unifiedModels(false).catch(() => []),
       ]);
       if (seq !== seqRef.current) return;
       setWbAccs(wb);
@@ -329,6 +333,7 @@ export default function UnifiedOverview({
       setCaAccs(ca);
       setPool(pf);
       setRecentLogs(logsRes?.rows ?? []);
+      setCatalogModels(uModels);
 
       const okMap: Record<string, number> = {};
       const failMap: Record<string, number> = {};
@@ -456,67 +461,50 @@ export default function UnifiedOverview({
     }));
   }, [dailyOk, dailyFail]);
 
-  // 真实上游只读测活（0 积分、不发对话；0 账号直接置灰不假绿）
+  // 各平台可选模型清单（qoder-global 复用 qoder 目录）
+  const modelsForPool = useCallback(
+    (tabKey: PlatformTabKey): string[] => {
+      const target = tabKey === 'qoder-cn' || tabKey === 'qoder-global' ? 'qoder' : tabKey;
+      return catalogModels
+        .filter((m) => m.sources.some((s) => s.pool === target && !s.disabled))
+        .map((m) => m.id);
+    },
+    [catalogModels],
+  );
+
+  // 纯模型调用测活：锁定目标池发一条最小 /v1/chat/completions（max_tokens=1, stream=false）
   const runProbe = useCallback(async (tabKey: PlatformTabKey, silent = false) => {
     const stat = stats.find((s) => s.meta.key === tabKey);
     if (!stat || stat.total === 0) {
       if (!silent) {
-        pushToast('info', `${stat?.meta.label ?? tabKey} 暂无账号，无法向上游发起只读测活`);
+        pushToast('info', `${stat?.meta.label ?? tabKey} 暂无账号，无法测试模型调用`);
+      }
+      return false;
+    }
+    const candidates = modelsForPool(tabKey);
+    const chosen = probeModelByPool[tabKey] && candidates.includes(probeModelByPool[tabKey])
+      ? probeModelByPool[tabKey]
+      : candidates[0];
+    if (!chosen) {
+      if (!silent) {
+        pushToast('warn', `${stat.meta.label} 暂无可用模型目录，请先在资源调度同步模型目录`);
       }
       return false;
     }
     setProbingKey(tabKey);
     const t0 = performance.now();
     let ok = false;
-    let label = '探测失败';
+    let ms = 0;
+    let label = '调用失败';
     try {
-      if (tabKey === 'trae') {
-        await api.accounts.refreshRemainingCredits();
-        ok = true;
-        label = `上游额度接口可达（${stat.total} 号）`;
-      } else if (tabKey === 'buddy') {
-        const res = await api.workbuddy.creditsFetch(undefined, true);
-        const list = res.accounts ?? [];
-        const okCnt = list.filter((a) => a.ok).length;
-        ok = list.length > 0 && okCnt === list.length;
-        const firstErr = list.find((a) => !a.ok)?.message;
-        label = ok
-          ? `上游额度查询正常（${okCnt}/${list.length}）`
-          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
-      } else if (tabKey === 'qoder-cn' || tabKey === 'qoder-global') {
-        const targetIds = new Set(
-          qdAccs
-            .filter((a) => (tabKey === 'qoder-global' ? a.region === 'global' : a.region !== 'global'))
-            .map((a) => a.id),
-        );
-        const res = await api.qoder.creditsFetch(undefined, true);
-        const list = (res.accounts ?? []).filter((a) => targetIds.has(a.user_id));
-        const okCnt = list.filter((a) => a.ok).length;
-        ok = list.length > 0 && okCnt === list.length;
-        const firstErr = list.find((a) => !a.ok)?.message;
-        label = list.length === 0
-          ? '上游未返回该区域账号'
-          : ok
-          ? `上游额度查询正常（${okCnt}/${list.length}）`
-          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
-      } else if (tabKey === 'buddy-ai') {
-        const list = await api.buddyai.creditsFetch();
-        ok = true;
-        label = `上游额度查询正常（${list.length} 号）`;
-      } else {
-        const res = await api.codearts.creditsFetch(undefined, true);
-        const list = res.accounts ?? [];
-        const okCnt = list.filter((a) => a.ok).length;
-        ok = list.length > 0 && okCnt === list.length;
-        const firstErr = list.find((a) => !a.ok)?.message;
-        label = ok
-          ? `上游额度查询正常（${okCnt}/${list.length}）`
-          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
-      }
+      const res = await api.apiServer.modelProbe(tabKey, chosen);
+      ok = res.ok;
+      ms = res.ms || Math.max(1, Math.round(performance.now() - t0));
+      label = res.detail;
     } catch (err) {
-      label = `上游错误：${String(err).slice(0, 60)}`;
+      ms = Math.max(1, Math.round(performance.now() - t0));
+      label = `${chosen} · ${String(err).slice(0, 80)}`;
     }
-    const ms = Math.max(1, Math.round(performance.now() - t0));
     const slot: ProbeSlot = { ok, ms, label: `${new Date().toTimeString().slice(0, 8)} · ${label} (${ms} ms)` };
     setManualProbes((prev) => {
       const next = { ...prev, [tabKey]: [...(prev[tabKey] ?? []), slot].slice(-24) };
@@ -525,12 +513,12 @@ export default function UnifiedOverview({
     });
     setProbingKey(null);
     return ok;
-  }, [stats, qdAccs, pushToast]);
+  }, [stats, modelsForPool, probeModelByPool, pushToast]);
 
   const runProbeAll = useCallback(async () => {
-    const targets = stats.filter((s) => s.total > 0);
+    const targets = stats.filter((s) => s.total > 0 && modelsForPool(s.meta.key).length > 0);
     if (targets.length === 0) {
-      pushToast('info', '当前没有任何已导入账号，请先添加账号后再测活');
+      pushToast('info', '当前没有同时具备账号与模型目录的平台可测');
       return;
     }
     let okCount = 0;
@@ -539,9 +527,9 @@ export default function UnifiedOverview({
     }
     pushToast(
       okCount === targets.length ? 'success' : 'warn',
-      `已完成 ${targets.length} 个有号平台真实上游测活（正常 ${okCount}/${targets.length}，跳过 ${stats.length - targets.length} 个无号平台）`,
+      `已完成 ${targets.length} 个平台模型调用测活（成功 ${okCount}/${targets.length}）`,
     );
-  }, [stats, runProbe, pushToast]);
+  }, [stats, modelsForPool, runProbe, pushToast]);
 
   const probeRows = useMemo(() => {
     return stats.map((st) => {
@@ -870,11 +858,11 @@ export default function UnifiedOverview({
               <Activity size={16} className="text-emerald-500" />
               <span className="text-sm font-semibold">上游健康监控</span>
               <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
-                被动真实日志 + 0 积分上游额度测活
+                仅测模型真实调用（max_tokens=1）
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
-              {probeHover ?? '悬停任意色条查看请求耗时与状态 · 自动定时对话探针默认关闭以防风控'}
+              {probeHover ?? '悬停任意色条查看模型响应耗时与状态 · 仅手动触发，不测试额度/域名'}
             </p>
           </div>
           <button
@@ -920,7 +908,7 @@ export default function UnifiedOverview({
                   <div className="truncate text-xs text-slate-400 dark:text-zinc-500">{stat.meta.endpoint}</div>
                 </div>
 
-                <div className="flex items-center gap-0.5 md:col-span-5">
+                <div className="flex items-center gap-0.5 md:col-span-4">
                   {Array.from({ length: padCount }).map((_, idx) => (
                     <span
                       key={`pad-${idx}`}
@@ -933,29 +921,65 @@ export default function UnifiedOverview({
                       onMouseEnter={() => setProbeHover(`${stat.meta.label} · ${sl.label}`)}
                       onMouseLeave={() => setProbeHover(null)}
                       className={`h-5 flex-1 cursor-pointer rounded-sm transition hover:opacity-80 ${
-                        !sl.ok ? 'bg-rose-500' : sl.ms > 1500 ? 'bg-amber-500' : 'bg-emerald-500'
+                        !sl.ok ? 'bg-rose-500' : sl.ms > 3000 ? 'bg-amber-500' : 'bg-emerald-500'
                       }`}
                     />
                   ))}
                 </div>
 
                 <div className="flex items-center justify-between gap-3 text-xs tabular-nums md:col-span-2 md:justify-end">
-                  <span className={last && last.ms > 1500 ? 'font-semibold text-amber-500' : 'text-slate-600 dark:text-zinc-300'}>
+                  <span className={last && last.ms > 3000 ? 'font-semibold text-amber-500' : 'text-slate-600 dark:text-zinc-300'}>
                     {last ? `${last.ms} ms` : '—'}
                   </span>
                   <span className="w-10 text-right text-slate-400 dark:text-zinc-500">{uptime}</span>
                 </div>
 
-                <div className="flex items-center justify-end gap-2 text-xs md:col-span-2">
-                  <button
-                    type="button"
-                    disabled={probingKey !== null || stat.total === 0}
-                    title={stat.total === 0 ? '该平台暂无账号，无法测活' : '调用只读上游额度接口测活（0 积分消耗）'}
-                    onClick={() => void runProbe(stat.meta.key)}
-                    className="rounded-md border border-slate-200 px-2.5 py-1 transition hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:hover:border-zinc-500"
-                  >
-                    {probingKey === stat.meta.key ? '测活中…' : '测活'}
-                  </button>
+                <div className="flex items-center justify-end gap-2 text-xs md:col-span-3">
+                  {(() => {
+                    const models = modelsForPool(stat.meta.key);
+                    const sel =
+                      probeModelByPool[stat.meta.key] && models.includes(probeModelByPool[stat.meta.key])
+                        ? probeModelByPool[stat.meta.key]
+                        : models[0] ?? '';
+                    return (
+                      <>
+                        <select
+                          aria-label={`${stat.meta.label} 测活模型`}
+                          value={sel}
+                          disabled={models.length === 0 || probingKey !== null}
+                          onChange={(e) =>
+                            setProbeModelByPool((prev) => ({ ...prev, [stat.meta.key]: e.target.value }))
+                          }
+                          className="h-7 min-w-0 max-w-[160px] flex-1 truncate rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700 outline-none focus:border-brand-500 disabled:opacity-40 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-200"
+                        >
+                          {models.length === 0 ? (
+                            <option value="">无模型</option>
+                          ) : (
+                            models.map((m) => (
+                              <option key={m} value={m}>
+                                {m}
+                              </option>
+                            ))
+                          )}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={probingKey !== null || stat.total === 0 || !sel}
+                          title={
+                            stat.total === 0
+                              ? '该平台暂无账号'
+                              : !sel
+                              ? '暂无可用模型'
+                              : `发送 max_tokens=1 实测 ${stat.meta.label} 模型 ${sel}`
+                          }
+                          onClick={() => void runProbe(stat.meta.key)}
+                          className="shrink-0 whitespace-nowrap rounded-md border border-slate-200 px-2.5 py-1 transition hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:hover:border-zinc-500"
+                        >
+                          {probingKey === stat.meta.key ? '测活中…' : '测活'}
+                        </button>
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             );
