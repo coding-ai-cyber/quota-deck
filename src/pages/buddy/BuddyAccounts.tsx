@@ -776,7 +776,7 @@ export default function BuddyAccounts() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
-                        <span className="font-medium">{a.nickname || a.id}</span>
+                        <span className="font-medium">{a.nickname || a.phone_masked || a.id}</span>
                         {a.is_current && <Badge tone="green">当前</Badge>}
                         {a.needs_relogin && (
                           <span title={a.relogin_reason} className="text-rose-500">
@@ -788,7 +788,9 @@ export default function BuddyAccounts() {
                             的 uid=a.id，而非真实用户 uuid（View.uid），勿用 a.uid 联表 */}
                         <PoolStatusBadge status={poolStatus.get(a.id)} />
                       </div>
-                      <div className="font-mono text-xs text-slate-400">{maskUid(a.uid)}</div>
+                      <div className="font-mono text-xs text-slate-400">
+                        {[a.phone_masked, maskUid(a.uid)].filter(Boolean).join(' · ')}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <GroupSelect

@@ -220,24 +220,29 @@ fn import_device_creds(
         region,
         ..Default::default()
     };
-    let (info_uid, nickname) = qoder_common::fetch_userinfo(&agent, &probe);
+    let info = qoder_common::fetch_userinfo_detail(&agent, &probe);
     let tier = qoder_common::fetch_plan(&agent, &probe).0.unwrap_or_default();
-    let uid = match info_uid.filter(|u| !u.is_empty()) {
+    let uid = match info.uid.filter(|u| !u.is_empty()) {
         Some(u) => u,
         None => uid.to_string(),
     };
+    let real_nick = info.nickname.filter(|n| !n.is_empty());
+    let phone_masked = info.phone_masked.unwrap_or_default();
     creds.uid = uid.clone();
-    creds.nickname = nickname.clone().unwrap_or_default();
+    creds.nickname = real_nick.clone().unwrap_or_default();
 
     let suffix = {
         let t = id.rsplit(':').next().unwrap_or(&id);
         let t = t.strip_prefix("qd-").unwrap_or(t);
         &t[..t.len().min(6)]
     };
-    let display = if let Some(n) = nickname.filter(|n| !n.is_empty()) {
+    let uid_prefix: String = uid.chars().take(12).collect();
+    let display = if let Some(n) = real_nick.clone() {
         n
+    } else if !phone_masked.is_empty() {
+        phone_masked.clone()
     } else if !uid.is_empty() {
-        uid.chars().take(12).collect()
+        uid_prefix.clone()
     } else {
         format!("Qoder {suffix}")
     };
@@ -247,8 +252,16 @@ fn import_device_creds(
             .iter_mut()
             .find(|a| a.id == id || (!uid.is_empty() && a.uid == uid && a.region == region))
         {
-            if a.nickname.is_empty() {
+            let nick_is_fallback = a.nickname.is_empty()
+                || (!uid_prefix.is_empty() && a.nickname == uid_prefix)
+                || a.nickname.starts_with("Qoder ");
+            if nick_is_fallback && (real_nick.is_some() || !phone_masked.is_empty()) {
                 a.nickname = display.clone();
+            } else if a.nickname.is_empty() {
+                a.nickname = display.clone();
+            }
+            if !phone_masked.is_empty() {
+                a.phone_masked = phone_masked.clone();
             }
             if !tier.is_empty() {
                 a.plan = tier;
@@ -272,6 +285,7 @@ fn import_device_creds(
                 uid: uid.clone(),
                 region,
                 nickname: display.clone(),
+                phone_masked: phone_masked.clone(),
                 plan: tier,
                 credential_source: "client".into(),
                 device_profile: Some(crate::tasks::qoder_device::QoderDeviceProfile::generate()),

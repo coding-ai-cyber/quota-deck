@@ -849,7 +849,9 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
                           </Badge>
                         )}
                       </div>
-                      <div className="text-xs text-slate-400">{[a.uid, a.note].filter(Boolean).join(' · ') || a.id}</div>
+                      <div className="text-xs text-slate-400">
+                        {[a.phone_masked, a.uid, a.note].filter(Boolean).join(' · ') || a.id}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <GroupSelect

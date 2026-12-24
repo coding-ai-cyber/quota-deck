@@ -243,10 +243,11 @@ pub fn qoder_account_import_pat_for_region(
         region,
         ..Default::default()
     };
-    let (uid, nickname) = qoder_common::fetch_userinfo(&agent, &creds);
+    let info = qoder_common::fetch_userinfo_detail(&agent, &creds);
     let (tier, _user_type, _end) = qoder_common::fetch_plan(&agent, &creds);
-    let uid = uid.unwrap_or_default();
-    let nickname = nickname.unwrap_or_default();
+    let uid = info.uid.unwrap_or_default();
+    let nickname = info.nickname.unwrap_or_default();
+    let phone_masked = info.phone_masked.unwrap_or_default();
     let plan = tier.unwrap_or_default();
     let display = name
         .filter(|s| !s.trim().is_empty())
@@ -261,6 +262,11 @@ pub fn qoder_account_import_pat_for_region(
                 a.nickname = d;
             } else if a.nickname.is_empty() && !nickname.is_empty() {
                 a.nickname = nickname.clone();
+            } else if a.nickname.is_empty() && !phone_masked.is_empty() {
+                a.nickname = phone_masked.clone();
+            }
+            if !phone_masked.is_empty() {
+                a.phone_masked = phone_masked.clone();
             }
             if a.uid.is_empty() && !uid.is_empty() {
                 a.uid = uid.clone();
@@ -285,7 +291,9 @@ pub fn qoder_account_import_pat_for_region(
                 region,
                 nickname: display
                     .or_else(|| if nickname.is_empty() { None } else { Some(nickname.clone()) })
+                    .or_else(|| if phone_masked.is_empty() { None } else { Some(phone_masked.clone()) })
                     .unwrap_or_else(|| format!("Qoder {}", short_id_suffix(&id2))),
+                phone_masked: phone_masked.clone(),
                 plan,
                 credential_source: "pat".into(),
                 device_profile: Some(crate::tasks::qoder_device::QoderDeviceProfile::generate()),
@@ -349,6 +357,31 @@ pub fn qoder_account_refresh_token(
             // 负责），缺这步则视图 token_expires_at 停留旧值（PAT 账号恒
             // 「长期有效」），前端到期时间点续期后不刷新
             qoder_common::sync_pool_expiry(state, &account_id, &creds);
+            // 手动续期时若昵称仍是 uid 截断值或缺少脱敏联系方式，顺带用 GET /api/v1/userinfo 回填
+            let info = qoder_common::fetch_userinfo_detail(&agent, &creds);
+            if info.nickname.is_some() || info.phone_masked.is_some() {
+                let _ = with_pool_mut(state, |accounts| {
+                    if let Some(a) = accounts.iter_mut().find(|a| a.id == account_id) {
+                        let uid_prefix: String = a.uid.chars().take(12).collect();
+                        let nick_is_fallback = a.nickname.is_empty()
+                            || (!uid_prefix.is_empty() && a.nickname == uid_prefix)
+                            || a.nickname.starts_with("Qoder ");
+                        if nick_is_fallback {
+                            if let Some(n) = info.nickname.as_ref() {
+                                a.nickname = n.clone();
+                            } else if let Some(p) = info.phone_masked.as_ref() {
+                                a.nickname = p.clone();
+                            }
+                        }
+                        if a.phone_masked.is_empty() {
+                            if let Some(p) = info.phone_masked.as_ref() {
+                                a.phone_masked = p.clone();
+                            }
+                        }
+                    }
+                    Ok(())
+                });
+            }
             let accounts = load_pool(state);
             let tokens = qoder_common::load_token_store(state);
             accounts

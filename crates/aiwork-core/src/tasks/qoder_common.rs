@@ -789,24 +789,93 @@ fn apply_refresh_response(out: &mut QoderCreds, body: &serde_json::Value, now_ms
     true
 }
 
-// ── userinfo（PAT 导入时回填 uid/昵称；失败容错不阻塞导入）──────────────────
+// ── userinfo（OAuth/PAT/续期时回填 uid/昵称/脱敏手机号；失败容错不阻塞）──────
 
-/// POST /api/v1/userinfo → (uid, nickname)；任何失败返回 (None, None)。
-/// （R-13 侦察注：设计文档 L553 写 GET，但实现一直以 POST 在用且未被证伪——
-/// 端点真实方法未实测，若后续发现 404/405 再切 get_json。）
-pub fn fetch_userinfo(agent: &ureq::Agent, creds: &QoderCreds) -> (Option<String>, Option<String>) {
-    let url = format!("{}/api/v1/userinfo", openapi_base_for(creds.region));
-    let (status, body) = post_json(agent, &url, &build_auth_headers(creds), &serde_json::json!({}));
-    if status != 200 {
-        return (None, None);
+#[derive(Debug, Default, Clone)]
+pub struct QoderUserInfo {
+    pub uid: Option<String>,
+    pub nickname: Option<String>,
+    pub phone_masked: Option<String>,
+}
+
+/// 手机号/邮箱轻量脱敏展示，避免明文落库/暴露。
+pub fn mask_contact_display(raw: &str) -> String {
+    let s = raw.trim();
+    if s.is_empty() {
+        return String::new();
     }
-    let Some(b) = body else { return (None, None) };
-    // 信封穿透：{data:{uid,nickname}} 或平铺
-    let uid = fs_utils::dig(&b, &["uid", "userId", "user_id", "id"]).and_then(Value::as_str).map(String::from);
-    let nickname = fs_utils::dig(&b, &["nickname", "nickName", "name", "displayName"])
+    if s.contains('*') {
+        return s.to_string();
+    }
+    if let Some((local, domain)) = s.split_once('@') {
+        let chars: Vec<char> = local.chars().collect();
+        if chars.len() <= 2 {
+            return format!("{}***@{domain}", chars.first().copied().unwrap_or('*'));
+        }
+        return format!("{}***{}@{domain}", chars[0], chars[chars.len() - 1]);
+    }
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() >= 7 {
+        let head: String = chars[..3].iter().collect();
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        return format!("{head}****{tail}");
+    }
+    s.to_string()
+}
+
+/// 优先 GET /api/v1/userinfo（对齐 qoder2api-hub）；仅 405 时回退 POST {}。
+pub fn fetch_userinfo_detail(agent: &ureq::Agent, creds: &QoderCreds) -> QoderUserInfo {
+    let url = format!("{}/api/v1/userinfo", openapi_base_for(creds.region));
+    let headers = build_auth_headers(creds);
+    let (mut status, mut body, _raw) = get_json(agent, &url, &headers);
+    if status == 405 {
+        let (ps, pb) = post_json(agent, &url, &headers, &serde_json::json!({}));
+        status = ps;
+        body = pb;
+    }
+    if status != 200 {
+        return QoderUserInfo::default();
+    }
+    let Some(b) = body else {
+        return QoderUserInfo::default();
+    };
+    let uid = fs_utils::dig(&b, &["uid", "userId", "user_id", "id"])
         .and_then(Value::as_str)
-        .map(String::from);
-    (uid, nickname)
+        .filter(|s| !s.trim().is_empty())
+        .map(|s| s.trim().to_string());
+    let nickname = fs_utils::dig(
+        &b,
+        &["nickname", "nickName", "name", "displayName", "username"],
+    )
+    .and_then(Value::as_str)
+    .filter(|s| !s.trim().is_empty())
+    .map(|s| s.trim().to_string());
+    let contact = fs_utils::dig(
+        &b,
+        &[
+            "phone_masked",
+            "phoneMasked",
+            "phone",
+            "mobile",
+            "phoneNumber",
+            "mobilePhone",
+            "email",
+        ],
+    )
+    .and_then(Value::as_str)
+    .map(mask_contact_display)
+    .filter(|s| !s.is_empty());
+    QoderUserInfo {
+        uid,
+        nickname,
+        phone_masked: contact,
+    }
+}
+
+/// 兼容旧签名：返回 (uid, nickname)。
+pub fn fetch_userinfo(agent: &ureq::Agent, creds: &QoderCreds) -> (Option<String>, Option<String>) {
+    let info = fetch_userinfo_detail(agent, creds);
+    (info.uid, info.nickname)
 }
 
 // ── plan 查询（R-7 抓包固化：GET /api/v2/user/plan → plan_tier_name 等）─────
@@ -2250,5 +2319,14 @@ mod tests {
         assert!(account_id_of_region("tok", QoderRegion::Cn).starts_with("qd-"));
         assert_eq!(creds_of(&serde_json::json!({"access_token": "x"})).region, QoderRegion::Cn);
         assert_eq!(creds_of(&serde_json::json!({"access_token": "x", "region": "global"})).region, QoderRegion::Global);
+    }
+
+    #[test]
+    fn mask_contact_display_masks_phone_and_email() {
+        assert_eq!(mask_contact_display("13812345678"), "138****5678");
+        assert_eq!(mask_contact_display("138****5678"), "138****5678");
+        assert_eq!(mask_contact_display("alice@example.com"), "a***e@example.com");
+        assert_eq!(mask_contact_display("ab@example.com"), "a***@example.com");
+        assert_eq!(mask_contact_display(""), "");
     }
 }

@@ -49,7 +49,7 @@ interface ProbeSlot {
   label: string;
 }
 
-const PROBE_STORAGE_KEY = 'aiwork.health.manual_probes.v1';
+const PROBE_STORAGE_KEY = 'quotadeck.health.real_probes.v2';
 
 function loadStoredProbes(): Record<string, ProbeSlot[]> {
   try {
@@ -456,23 +456,65 @@ export default function UnifiedOverview({
     }));
   }, [dailyOk, dailyFail]);
 
-  // 平台状态探测（只读、0 积分消耗：测 poolStatus + 合并被动网关日志）
-  const runProbe = useCallback(async (tabKey: PlatformTabKey) => {
+  // 真实上游只读测活（0 积分、不发对话；0 账号直接置灰不假绿）
+  const runProbe = useCallback(async (tabKey: PlatformTabKey, silent = false) => {
+    const stat = stats.find((s) => s.meta.key === tabKey);
+    if (!stat || stat.total === 0) {
+      if (!silent) {
+        pushToast('info', `${stat?.meta.label ?? tabKey} 暂无账号，无法向上游发起只读测活`);
+      }
+      return false;
+    }
     setProbingKey(tabKey);
     const t0 = performance.now();
     let ok = false;
     let label = '探测失败';
     try {
-      let list: PoolStatus[] = [];
-      if (tabKey === 'trae') list = await api.apiServer.poolStatus();
-      else if (tabKey === 'buddy') list = await api.apiServer.wbPoolStatus();
-      else if (tabKey === 'qoder-cn' || tabKey === 'qoder-global') list = await api.apiServer.qoderPoolStatus();
-      else if (tabKey === 'buddy-ai') list = await api.apiServer.buddyAiPoolStatus();
-      else list = await api.apiServer.codeArtsPoolStatus();
-      ok = true;
-      label = list.length ? `在线槽位 ${list.length}` : '池可达（当前 0 活跃号）';
+      if (tabKey === 'trae') {
+        await api.accounts.refreshRemainingCredits();
+        ok = true;
+        label = `上游额度接口可达（${stat.total} 号）`;
+      } else if (tabKey === 'buddy') {
+        const res = await api.workbuddy.creditsFetch(undefined, true);
+        const list = res.accounts ?? [];
+        const okCnt = list.filter((a) => a.ok).length;
+        ok = list.length > 0 && okCnt === list.length;
+        const firstErr = list.find((a) => !a.ok)?.message;
+        label = ok
+          ? `上游额度查询正常（${okCnt}/${list.length}）`
+          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
+      } else if (tabKey === 'qoder-cn' || tabKey === 'qoder-global') {
+        const targetIds = new Set(
+          qdAccs
+            .filter((a) => (tabKey === 'qoder-global' ? a.region === 'global' : a.region !== 'global'))
+            .map((a) => a.id),
+        );
+        const res = await api.qoder.creditsFetch(undefined, true);
+        const list = (res.accounts ?? []).filter((a) => targetIds.has(a.user_id));
+        const okCnt = list.filter((a) => a.ok).length;
+        ok = list.length > 0 && okCnt === list.length;
+        const firstErr = list.find((a) => !a.ok)?.message;
+        label = list.length === 0
+          ? '上游未返回该区域账号'
+          : ok
+          ? `上游额度查询正常（${okCnt}/${list.length}）`
+          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
+      } else if (tabKey === 'buddy-ai') {
+        const list = await api.buddyai.creditsFetch();
+        ok = true;
+        label = `上游额度查询正常（${list.length} 号）`;
+      } else {
+        const res = await api.codearts.creditsFetch(undefined, true);
+        const list = res.accounts ?? [];
+        const okCnt = list.filter((a) => a.ok).length;
+        ok = list.length > 0 && okCnt === list.length;
+        const firstErr = list.find((a) => !a.ok)?.message;
+        label = ok
+          ? `上游额度查询正常（${okCnt}/${list.length}）`
+          : `上游部分/全部失败（${okCnt}/${list.length}）${firstErr ? `：${firstErr.slice(0, 40)}` : ''}`;
+      }
     } catch (err) {
-      label = `错误：${String(err).slice(0, 60)}`;
+      label = `上游错误：${String(err).slice(0, 60)}`;
     }
     const ms = Math.max(1, Math.round(performance.now() - t0));
     const slot: ProbeSlot = { ok, ms, label: `${new Date().toTimeString().slice(0, 8)} · ${label} (${ms} ms)` };
@@ -483,14 +525,22 @@ export default function UnifiedOverview({
     });
     setProbingKey(null);
     return ok;
-  }, []);
+  }, [stats, qdAccs, pushToast]);
 
   const runProbeAll = useCallback(async () => {
-    let okCount = 0;
-    for (const s of stats) {
-      if (await runProbe(s.meta.key)) okCount++;
+    const targets = stats.filter((s) => s.total > 0);
+    if (targets.length === 0) {
+      pushToast('info', '当前没有任何已导入账号，请先添加账号后再测活');
+      return;
     }
-    pushToast('success', `已完成 ${stats.length} 个平台只读连通探测（可达 ${okCount}/${stats.length}，0 积分消耗）`);
+    let okCount = 0;
+    for (const s of targets) {
+      if (await runProbe(s.meta.key, true)) okCount++;
+    }
+    pushToast(
+      okCount === targets.length ? 'success' : 'warn',
+      `已完成 ${targets.length} 个有号平台真实上游测活（正常 ${okCount}/${targets.length}，跳过 ${stats.length - targets.length} 个无号平台）`,
+    );
   }, [stats, runProbe, pushToast]);
 
   const probeRows = useMemo(() => {
@@ -512,15 +562,16 @@ export default function UnifiedOverview({
       const last = merged[merged.length - 1] ?? null;
       const okCnt = merged.filter((m) => m.ok).length;
       const uptime = merged.length ? `${Math.round((okCnt / merged.length) * 100)}%` : '—';
-      const status: 'ok' | 'warn' | 'fail' | 'off' = !st.poolOn && merged.length === 0
-        ? 'off'
-        : !last
-        ? 'off'
-        : !last.ok
-        ? 'fail'
-        : last.ms > 1500
-        ? 'warn'
-        : 'ok';
+      const status: 'ok' | 'warn' | 'fail' | 'off' | 'empty' =
+        st.total === 0 && fromLogs.length === 0
+          ? 'empty'
+          : !last
+          ? 'off'
+          : !last.ok
+          ? 'fail'
+          : last.ms > 3000
+          ? 'warn'
+          : 'ok';
       return { stat: st, slots: merged, last, uptime, status };
     });
   }, [stats, recentLogs, manualProbes]);
@@ -819,7 +870,7 @@ export default function UnifiedOverview({
               <Activity size={16} className="text-emerald-500" />
               <span className="text-sm font-semibold">上游健康监控</span>
               <span className="rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs text-slate-500 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-400">
-                被动日志 + 只读手动测活（0 积分消耗）
+                被动真实日志 + 0 积分上游额度测活
               </span>
             </div>
             <p className="mt-0.5 text-xs text-slate-400 dark:text-zinc-500">
@@ -849,7 +900,15 @@ export default function UnifiedOverview({
                 ? 'border border-rose-300 text-rose-600 dark:border-rose-500/40 dark:text-rose-400'
                 : 'border border-slate-200 text-slate-400 dark:border-zinc-700 dark:text-zinc-500';
             const badgeTxt =
-              status === 'ok' ? '活跃' : status === 'warn' ? '慢响应' : status === 'fail' ? '异常' : '待探测';
+              status === 'ok'
+                ? '活跃'
+                : status === 'warn'
+                ? '慢响应'
+                : status === 'fail'
+                ? '异常'
+                : status === 'empty'
+                ? '无账号'
+                : '待探测';
 
             return (
               <div key={stat.meta.key} className="grid grid-cols-1 gap-3 py-3 md:grid-cols-12 md:items-center">
@@ -890,9 +949,10 @@ export default function UnifiedOverview({
                 <div className="flex items-center justify-end gap-2 text-xs md:col-span-2">
                   <button
                     type="button"
-                    disabled={probingKey !== null}
+                    disabled={probingKey !== null || stat.total === 0}
+                    title={stat.total === 0 ? '该平台暂无账号，无法测活' : '调用只读上游额度接口测活（0 积分消耗）'}
                     onClick={() => void runProbe(stat.meta.key)}
-                    className="rounded-md border border-slate-200 px-2.5 py-1 transition hover:border-slate-400 dark:border-zinc-700 dark:hover:border-zinc-500"
+                    className="rounded-md border border-slate-200 px-2.5 py-1 transition hover:border-slate-400 disabled:cursor-not-allowed disabled:opacity-40 dark:border-zinc-700 dark:hover:border-zinc-500"
                   >
                     {probingKey === stat.meta.key ? '测活中…' : '测活'}
                   </button>
