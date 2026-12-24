@@ -479,22 +479,13 @@ export default function BuddyAiApiService() {
         }
       />
 
-      {/* 积分体系说明（对齐国内琥珀横幅：标题+标签+说明行+右余额；未启用国际档时附一键开启） */}
+      {/* 积分体系说明（对齐国内琥珀横幅：标题+标签+说明行+右余额） */}
       <div className="rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-xs font-semibold text-amber-800 dark:text-amber-200">积分体系说明</span>
           <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-700/50 dark:text-amber-100">
             本服务消耗 buddy-ai 积分
           </span>
-          {!flags.buddyAiEnabled && (
-            <button
-              className="btn-outline ml-auto shrink-0 !px-2 !py-0.5 text-xs"
-              disabled={saving}
-              onClick={() => void saveFlags({ ...flagsRef.current, buddyAiEnabled: true })}
-            >
-              一键开启国际档
-            </button>
-          )}
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
           <span>
