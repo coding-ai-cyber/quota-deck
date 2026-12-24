@@ -150,6 +150,8 @@ pub fn qoder_oauth_login_for_region(
                                 // 即时恢复调度（否则禁用态残留到重启/手动 pool_set；
                                 // 服务未运行时 no-op）
                                 crate::api_server::runtime::reload_pools_after_change(&state2);
+                                // 登录后立即拉一次积分余额（失败容错不阻塞入池反馈）
+                                let _ = crate::tasks::qoder_credits::fetch_credits(&state2, Some(&id), true);
                                 emit_done(
                                     &emit,
                                     &state2.data_dir,
@@ -298,5 +300,6 @@ fn import_device_creds(
         }
     })?;
     qoder_common::save_token_store(state, &final_id, &creds)?;
+    qoder_common::sync_pool_expiry(state, &final_id, &creds);
     Ok((final_id, display))
 }

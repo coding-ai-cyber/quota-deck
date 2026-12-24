@@ -1432,7 +1432,7 @@ fn process_account(
     let mut campaigns_detail: Option<Vec<Value>> = None;
     // 签到前余额（差值兜底数据源；查询失败不阻塞签到。共享 qoder_credits 解析，
     // 端点 R-7 固化为 GET /sash/api/v2/me/usage）
-    let pre_balance = super::qoder_credits::fetch_usage_balance(agent, &headers);
+    let pre_balance = super::qoder_credits::fetch_usage_balance(agent, &headers, creds.region);
     // 本轮成功领取的活动是否全部为 CREDITS（审查修复：非积分奖励如 BOGO 到账不
     // 体现为余额增长，不能凭「余额未动」判未到账——仅全 CREDITS 时才启用降级；
     // 盲发兜底候选口径强制 CREDITS，天然保持 true）
@@ -1771,7 +1771,7 @@ fn process_account(
             let mut arrived = false;
             for _attempt in 0..3 {
                 jitter_sleep();
-                let Some(post) = super::qoder_credits::fetch_usage_balance(agent, &headers) else {
+                let Some(post) = super::qoder_credits::fetch_usage_balance(agent, &headers, creds.region) else {
                     continue; // 回读失败：本轮作废重试；3 轮全失败则 flat_reads=0 不判负
                 };
                 if reward.is_none() && post > pre {

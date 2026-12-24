@@ -391,17 +391,42 @@ fn parse_big_model(b: &Value, plan_expires_at: &str) -> BigModelParsed {
     BigModelParsed { total, plan, plan_used, addon, addon_used, next_reset_ms, packages }
 }
 
-/// 当前余额（签到奖励差值兜底数据源）：plan + addon remaining 之和；失败 None。
-pub fn fetch_usage_balance(agent: &ureq::Agent, headers: &[(String, String)]) -> Option<f64> {
-    let url = format!("{}/sash/api/v2/me/usage", qoder_common::OPEN_API_BASE);
-    let (status, body, _raw) = qoder_common::get_json(agent, &url, headers);
-    if status != 200 {
-        return None;
+/// 按区域返回用量端点候选路径：CN 固定主路径；Global 补齐 qoder2api-hub 实测候选（优先 sash v2）。
+fn usage_candidate_paths(region: qoder_common::QoderRegion) -> &'static [&'static str] {
+    match region {
+        qoder_common::QoderRegion::Cn => &["/sash/api/v2/me/usage"],
+        qoder_common::QoderRegion::Global => &[
+            "/sash/api/v2/me/usage",
+            "/api/v2/quota/usage",
+            "/sash/api/v1/me/usage",
+            "/sash/api/v1/me/quota",
+            "/sash/api/v1/me/credits",
+        ],
     }
-    let parsed = parse_usage(&body?);
-    // total 为 None 时 plan/addon 必为 (None, None)（任一为 Some 则 total 必为 Some），
-    // 旧版 or_else 兜底恒返回 None，属死代码
-    parsed.total
+}
+
+/// 当前余额（签到奖励差值兜底数据源）：plan + addon remaining 之和；失败 None。
+pub fn fetch_usage_balance(
+    agent: &ureq::Agent,
+    headers: &[(String, String)],
+    region: qoder_common::QoderRegion,
+) -> Option<f64> {
+    let base = qoder_common::openapi_base_for(region);
+    for path in usage_candidate_paths(region) {
+        let url = format!("{base}{path}");
+        let (status, body, _raw) = qoder_common::get_json(agent, &url, headers);
+        if status != 200 {
+            continue;
+        }
+        let Some(b) = body else {
+            continue;
+        };
+        let parsed = parse_usage(&b);
+        if parsed.total.is_some() {
+            return parsed.total;
+        }
+    }
+    None
 }
 
 /// 单账号积分查询（token 直调 usage 通道）。creds 由调用方解析（需要 AppState 读 token store）。
@@ -439,25 +464,43 @@ fn fetch_account(
         return row;
     }
     let headers = qoder_common::build_auth_headers(&creds);
-    let url = format!("{}/sash/api/v2/me/usage", qoder_common::OPEN_API_BASE);
-    let (status, body, _raw) = qoder_common::get_json(agent, &url, &headers);
-    if status != 200 {
-        // P3：结构化状态码随行——401 自愈判定不再依赖 message 文本匹配（message
-        // 仅人类可读描述）；前端按需读取，多出字段无副作用
-        row["http_status"] = json!(status);
-        row["message"] = json!(format!("usage 不可用（HTTP {status}）"));
-        return row;
+    let open_api = qoder_common::openapi_base_for(creds.region);
+    let web_base = qoder_common::web_base_for(creds.region);
+    let mut first_status: Option<u16> = None;
+    let mut saw_non_json = false;
+    let mut saw_unrecognized = false;
+    let mut hit: Option<(Value, UsageParsed)> = None;
+    for path in usage_candidate_paths(creds.region) {
+        let url = format!("{open_api}{path}");
+        let (status, body, _raw) = qoder_common::get_json(agent, &url, &headers);
+        if status != 200 {
+            first_status.get_or_insert(status);
+            continue;
+        }
+        let Some(b) = body else {
+            saw_non_json = true;
+            continue;
+        };
+        let p = parse_usage(&b);
+        if p.plan.is_none() && p.addon.is_none() && p.total.is_none() {
+            saw_unrecognized = true;
+            continue;
+        }
+        hit = Some((b, p));
+        break;
     }
-    let Some(b) = body else {
-        row["message"] = json!("usage 响应非 JSON");
+    let Some((b, p)) = hit else {
+        if saw_unrecognized {
+            row["message"] = json!("usage 结构未识别（接口可能已变更）");
+        } else if saw_non_json {
+            row["message"] = json!("usage 响应非 JSON");
+        } else {
+            let status = first_status.unwrap_or(0);
+            row["http_status"] = json!(status);
+            row["message"] = json!(format!("usage 不可用（HTTP {status}）"));
+        }
         return row;
     };
-    let p = parse_usage(&b);
-    if p.plan.is_none() && p.addon.is_none() && p.total.is_none() {
-        // 结构未识别：显式失败（§九-2 不静默），不阻塞其他账号
-        row["message"] = json!("usage 结构未识别（接口可能已变更）");
-        return row;
-    }
     row["ok"] = json!(true);
     row["plan_credits"] = json!(p.plan);
     row["plan_used"] = json!(p.plan_used);
@@ -484,7 +527,7 @@ fn fetch_account(
     let mut tried: Vec<String> = Vec::new();
     let fail_cached = per_pack_fail_hit(&aid);
     if !fail_cached {
-        for host in [qoder_common::WEB_BASE, qoder_common::OPEN_API_BASE] {
+        for host in [web_base, open_api] {
             let big_url = format!("{host}/api/v2/me/usages/big_model_credits");
             let (bs, bb, _) = qoder_common::get_json(agent, &big_url, &headers);
             if bs == 200 {
@@ -1243,5 +1286,14 @@ mod tests {
         // dedicated 非数组（null/对象）→ 不 panic，仅 addon
         let b2 = json!({"qoderUsage": {"addOnQuota": {"total": 5.0}, "dedicated_resource_packages": null}});
         assert_eq!(parse_usage(&b2).packages.len(), 1);
+    }
+
+    #[test]
+    fn usage_candidate_paths_cover_cn_and_global() {
+        let cn = usage_candidate_paths(qoder_common::QoderRegion::Cn);
+        assert_eq!(cn, &["/sash/api/v2/me/usage"]);
+        let global = usage_candidate_paths(qoder_common::QoderRegion::Global);
+        assert_eq!(global[0], "/sash/api/v2/me/usage");
+        assert!(global.contains(&"/api/v2/quota/usage"));
     }
 }

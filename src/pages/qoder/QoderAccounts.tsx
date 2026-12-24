@@ -173,9 +173,14 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
   // OAuth 完成延迟关弹框的定时器（卸载时清理，防卸载后 setState）
   const oauthTimers = useRef<number[]>([]);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (forceCredits = false) => {
     setLoading(true);
     try {
+      if (forceCredits) {
+        await api.qoder.creditsFetch(undefined, true).catch((err) => {
+          pushToast('error', `刷新积分失败：${String(err)}`);
+        });
+      }
       setAccounts(await api.qoder.accountsList());
     } catch (err) {
       pushToast('error', `读取账号失败：${String(err)}`);
@@ -695,7 +700,7 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
               disabled: importing,
               title: '通过 PAT 令牌添加账号',
             }}
-            onRefresh={() => void refresh()}
+            onRefresh={() => void refresh(true)}
             refreshing={loading}
             refreshTitle="刷新账号与积分"
             group={{
@@ -736,19 +741,19 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
       />
 
       {/* 分组过滤 chips（对齐 BuddyAccounts：全部/未分组/各分组带 count 与色点） */}
-      {accounts.length > 0 && (
+      {regionAccounts.length > 0 && (
         <div className="mb-3 mt-5 flex flex-wrap items-center gap-2 text-sm">
           <button
             onClick={() => setFilter('all')}
             className={`chip border ${filter === 'all' ? 'border-brand-500 text-brand-600 dark:text-brand-400' : 'border-slate-300 text-slate-500 dark:border-zinc-700 dark:text-zinc-400'}`}
           >
-            全部 ({accounts.length})
+            全部 ({regionAccounts.length})
           </button>
           <button
             onClick={() => setFilter('ungrouped')}
             className={`chip border ${filter === 'ungrouped' ? 'border-brand-500 text-brand-600 dark:text-brand-400' : 'border-slate-300 text-slate-500 dark:border-zinc-700 dark:text-zinc-400'}`}
           >
-            未分组 ({accounts.filter((a) => !a.group_id).length})
+            未分组 ({regionAccounts.filter((a) => !a.group_id).length})
           </button>
           {qoderGroups.map((g) => (
             <button
@@ -776,7 +781,7 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
       />
 
       {/* 账号池列表（对齐 BuddyAccounts：无账号 EmptyState，有账号全宽卡片表格） */}
-      {accounts.length === 0 ? (
+      {regionAccounts.length === 0 ? (
         <div className="mt-5">
           {loading ? (
             <div className="flex items-center justify-center gap-2 py-12 text-sm text-slate-400">
