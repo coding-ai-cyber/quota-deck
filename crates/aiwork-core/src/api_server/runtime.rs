@@ -1211,6 +1211,8 @@ struct WbAcctLite {
     #[serde(default)]
     needs_relogin: bool,
     #[serde(default)]
+    disabled: bool,
+    #[serde(default)]
     group_id: String,
     #[serde(default)]
     credits_balance: Option<f64>,
@@ -1244,6 +1246,9 @@ pub fn wb_upstream_accounts(state: &AppState) -> Vec<WbSyncAccount> {
         .unwrap_or_default();
     let mut out = Vec::new();
     for a in &pool.accounts {
+        if a.disabled {
+            continue;
+        }
         let rec = tokens.get(&a.id).cloned().unwrap_or_default();
         let token = as_str(fs_utils::dig(&rec, &["access_token"])).unwrap_or_default();
         if token.is_empty() {
@@ -1304,6 +1309,10 @@ pub fn qoder_upstream_accounts_for_region(
             a.get("region").and_then(Value::as_str),
         );
         if acct_region != region {
+            continue;
+        }
+        // 手动暂停调度（独立于白名单，1/1 或 2/2 全暂停时也不会触发 fail-open）
+        if a.get("paused").and_then(Value::as_bool).unwrap_or(false) {
             continue;
         }
         let uid = a.get("id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -1431,6 +1440,39 @@ mod tests {
         // 空白名单 = fail-open 全量候选
         pf.qoder_enabled_uids.clear();
         assert_eq!(effective_qoder_uids(&pf, &ids), ids);
+    }
+
+    #[test]
+    fn paused_qoder_account_excluded_from_upstream_pool() {
+        let dir = std::env::temp_dir().join(format!(
+            "twa_qoder_paused_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let state = AppState::with_data_dir(dir.clone());
+        let db = store::db(&dir);
+        let pool_doc = serde_json::json!({
+            "accounts": [
+                {"id": "qd-active", "region": "cn", "nickname": "active", "paused": false},
+                {"id": "qd-paused", "region": "cn", "nickname": "paused", "paused": true}
+            ]
+        });
+        store::docs::qoder_pool_save(&db, &pool_doc).unwrap();
+        let tok_doc = serde_json::json!({
+            "version": 1,
+            "tokens": {
+                "qd-active": {"access_token": "tok-a"},
+                "qd-paused": {"access_token": "tok-p"}
+            }
+        });
+        store::docs::qoder_token_store_save(&db, &tok_doc).unwrap();
+        let got = qoder_upstream_accounts_for_region(&state, crate::tasks::qoder_common::QoderRegion::Cn);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].uid, "qd-active");
     }
 
     // ── merge_pool_expire_times（issue #28：调度到期 = 通用口径）────────────

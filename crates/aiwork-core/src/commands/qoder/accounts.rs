@@ -37,6 +37,7 @@ pub struct QoderAccountView {
     pub token_expires_at: Option<i64>,
     pub needs_relogin: bool,
     pub relogin_reason: String,
+    pub paused: bool,
     pub group_id: String,
     pub note: String,
     pub credits_balance: Option<f64>,
@@ -92,6 +93,7 @@ fn view_of(a: &QoderAccount, tokens: &Value, tags: Vec<String>) -> QoderAccountV
         token_expires_at: a.token_expires_at,
         needs_relogin: a.needs_relogin,
         relogin_reason: a.relogin_reason.clone(),
+        paused: a.paused,
         group_id: a.group_id.clone(),
         note: a.note.clone(),
         credits_balance: a.credits_balance,
@@ -164,6 +166,28 @@ pub fn qoder_account_save(
         return Ok(());
     }
     crate::api_server::runtime::reload_pools_after_change(state);
+    Ok(())
+}
+
+/// 手动暂停/恢复单个 Qoder 账号参与网关调度（不影响签到、续期与积分同步）。
+pub fn qoder_account_set_paused(
+    state: &AppState,
+    user_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    let changed = with_pool_mut(state, |accounts| {
+        let Some(a) = accounts.iter_mut().find(|a| a.id == user_id) else {
+            return Err(format!("账号不在池中: {user_id}"));
+        };
+        if a.paused == paused {
+            return Ok(false);
+        }
+        a.paused = paused;
+        Ok(true)
+    })?;
+    if changed {
+        crate::api_server::runtime::reload_pools_after_change(state);
+    }
     Ok(())
 }
 

@@ -887,11 +887,11 @@ export const api = {
     // ---- 统一网关命令（Phase 1 §8.1）：统一模型目录 / 网关设置 ----
     unifiedModels: (availableOnly?: boolean) =>
       invoke<UnifiedModel[]>('api_unified_models', { availableOnly: availableOnly ?? null }),
-    // 真实模型调用测活（锁定目标池，max_tokens=1, stream=false；仅验证模型能否响应）
-    modelProbe: (pool: string, model: string) =>
+    // 真实模型调用测活（锁定目标池与可选单账号，max_tokens=1, stream=false；仅验证模型能否响应）
+    modelProbe: (pool: string, model: string, accountId?: string) =>
       invoke<{ ok: boolean; status: number; ms: number; model: string; detail: string }>(
         'api_model_probe',
-        { pool, model },
+        { pool, model, accountId: accountId ?? null },
       ),
     // 池间调度节点链（dispatch_policy.json：nodes + per_model；strategy/priority/fallback 仅兼容保留）
     dispatchPolicyGet: () => invoke<DispatchPolicy>('dispatch_policy_get'),
@@ -1154,6 +1154,9 @@ export const api = {
     /** 移动账号到分组（groupId=null 回落「未分组」；对齐 Buddy 账号分组） */
     accountMove: (userId: string, groupId: string | null) =>
       invoke('qoder_account_move', { userId, groupId: groupId ?? null }),
+    /** 手动暂停/恢复单个 Qoder 账号网关调度（不影响签到、续期与积分同步） */
+    accountSetPaused: (userId: string, paused: boolean) =>
+      invoke('qoder_account_set_paused', { userId, paused }),
     groups: {
       list: () => invoke<GroupView[]>('qoder_groups_list'),
       create: (name: string, color: string) =>

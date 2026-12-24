@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Download,
   ExternalLink,
   Fingerprint,
@@ -8,7 +9,9 @@ import {
   HelpCircle,
   KeyRound,
   Loader2,
+  PauseCircle,
   Pencil,
+  PlayCircle,
   RefreshCw,
   ShieldAlert,
   Tags,
@@ -124,8 +127,10 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
   const [patName, setPatName] = useState('');
   const [patValue, setPatValue] = useState('');
   const [importing, setImporting] = useState(false);
-  // 行内凭证续期（对照 BuddyAccounts rowOp refresh）：执行中该行按钮 spinner + 禁用
+  // 行内凭证续期 / 单账号测试 / 手动暂停调度
   const [renewingId, setRenewingId] = useState<string | null>(null);
+  const [testingId, setTestingId] = useState<string | null>(null);
+  const [pausingId, setPausingId] = useState<string | null>(null);
   // 编辑弹框（改名/备注）
   const [editing, setEditing] = useState<QoderAccountView | null>(null);
   const [editName, setEditName] = useState('');
@@ -189,6 +194,57 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // 手动暂停/恢复单账号网关调度（独立于白名单，不受 fail-open 影响；仍保持签到与续期）
+  const handleTogglePause = async (a: QoderAccountView) => {
+    const nextPaused = !a.paused;
+    setPausingId(a.id);
+    try {
+      await api.qoder.accountSetPaused(a.id, nextPaused);
+      setAccounts((prev) => prev.map((x) => (x.id === a.id ? { ...x, paused: nextPaused } : x)));
+      pushToast(
+        'success',
+        nextPaused
+          ? `已暂停「${a.nickname || a.id}」调度（仍保持签到与续期）`
+          : `已恢复「${a.nickname || a.id}」调度`,
+      );
+    } catch (err) {
+      pushToast('error', `操作失败：${String(err)}`);
+    } finally {
+      setPausingId(null);
+    }
+  };
+
+  // 单账号真实模型调用测试（锁定该账号 ID，max_tokens=1 验证可调用性）
+  const handleTestAccount = async (a: QoderAccountView) => {
+    if (a.paused) {
+      pushToast('error', '该账号已暂停调度，请先点击「恢复调度」后再测试');
+      return;
+    }
+    const pool = a.region === 'global' ? 'qoder-global' : 'qoder';
+    setTestingId(a.id);
+    try {
+      const list = await api.apiServer.unifiedModels(false).catch(() => []);
+      const ids = list
+        .filter((m) => m.sources.some((s) => s.pool === 'qoder'))
+        .map((m) => m.id);
+      const preferred = ['deepseek-flash', 'qwen3.8-flash', 'glm-5.3-flash', 'deepseek-v4.1-flash'];
+      const model =
+        preferred.find((p) => ids.some((id) => id.toLowerCase() === p)) ??
+        ids[0] ??
+        'deepseek-flash';
+      const res = await api.apiServer.modelProbe(pool, model, a.id);
+      if (res.ok) {
+        pushToast('success', `测试通过 (${res.ms}ms) [${res.model}]`);
+      } else {
+        pushToast('error', `测试失败 (${res.ms}ms)：${res.detail}`);
+      }
+    } catch (err) {
+      pushToast('error', `测试失败：${String(err)}`);
+    } finally {
+      setTestingId(null);
+    }
+  };
 
   // 分组列表局部刷新（对齐 BuddyAccounts reloadGroups：不整表刷新）
   const reloadGroups = useCallback(() => {
@@ -827,7 +883,10 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
                 </tr>
               ) : (
                 filtered.map((a) => (
-                  <tr key={a.id} className="row-hover border-t border-slate-200 dark:border-zinc-800">
+                  <tr
+                    key={a.id}
+                    className={`row-hover border-t border-slate-200 dark:border-zinc-800 ${a.paused ? 'opacity-70' : ''}`}
+                  >
                     <td className="px-4 py-3">
                       <input
                         type="checkbox"
@@ -839,6 +898,14 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="font-medium">{a.nickname || a.id}</span>
+                        {a.paused && (
+                          <Badge
+                            tone="amber"
+                            title="已手动暂停网关调度（不会分配模型请求，仍保持每日签到与凭证续期）"
+                          >
+                            已暂停
+                          </Badge>
+                        )}
                         {/* 运行期限流/冷却（issue #178）：网关内存池状态，无则不渲染。
                             池条目以内部账号 id（qd-<hash>）为键——QoderSyncAccount
                             的 uid=a.id，而非全家桶 uid（View.uid），勿用 a.uid 联表 */}
@@ -909,6 +976,40 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
                             <RefreshCw size={14} />
                           </button>
                         )}
+                        <button
+                          className="btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+                          title={testingId === a.id ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
+                          disabled={testingId != null || !a.has_credential}
+                          onClick={() => void handleTestAccount(a)}
+                        >
+                          {testingId === a.id ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : (
+                            <Activity size={14} />
+                          )}
+                        </button>
+                        <button
+                          className={`btn-ghost !p-2 ${
+                            a.paused
+                              ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
+                              : 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                          }`}
+                          title={
+                            a.paused
+                              ? '恢复该账号参与网关调度'
+                              : '暂停该账号参与网关调度（不影响签到与续期）'
+                          }
+                          disabled={pausingId === a.id}
+                          onClick={() => void handleTogglePause(a)}
+                        >
+                          {pausingId === a.id ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : a.paused ? (
+                            <PlayCircle size={14} />
+                          ) : (
+                            <PauseCircle size={14} />
+                          )}
+                        </button>
                         <button
                           className="btn-ghost !p-2 text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10"
                           title={renewingId === a.id ? '凭证续期中…' : '凭证续期（PAT 重换作业令牌 / refresh_token 换新 access_token）'}

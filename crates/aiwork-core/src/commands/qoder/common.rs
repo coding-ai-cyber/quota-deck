@@ -32,6 +32,9 @@ pub struct QoderAccount {
     pub needs_relogin: bool,
     #[serde(default)]
     pub relogin_reason: String,
+    /// 手动暂停网关调度（true = 不参与模型请求取号，仍保留每日签到/续期/积分同步；独立于白名单不受 fail-open 影响）
+    #[serde(default)]
+    pub paused: bool,
     #[serde(default)]
     pub group_id: String,
     #[serde(default)]

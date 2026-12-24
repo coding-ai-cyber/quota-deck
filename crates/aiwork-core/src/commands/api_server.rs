@@ -2000,7 +2000,12 @@ pub fn qoder_context_length_set(
 
 /// 真实模型调用测活（管理面内部直调 `/v1/chat/completions` 处理函数，无需暴露 API Key）。
 /// 锁定目标池前缀，避免跨池静默兜底掩盖故障；只发 `max_tokens: 1, stream: false` 验证模型可响应。
-pub async fn api_model_probe(pool: String, model: String) -> Result<serde_json::Value, String> {
+/// 传入 `account_id` 时通过进程内虚拟测活 Key 锁定到该单账号。
+pub async fn api_model_probe(
+    pool: String,
+    model: String,
+    account_id: Option<String>,
+) -> Result<serde_json::Value, String> {
     let prefix = match pool.trim().to_ascii_lowercase().as_str() {
         "trae" => "trae",
         "buddy" => "buddy",
@@ -2032,12 +2037,22 @@ pub async fn api_model_probe(pool: String, model: String) -> Result<serde_json::
     let bytes = axum::body::Bytes::from(
         serde_json::to_vec(&payload).map_err(|e| format!("构造测活请求失败: {e}"))?,
     );
+    let probe_ext = account_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|aid| {
+            axum::Extension(crate::api_server::usage::KeyId(format!(
+                "{}{prefix}:{aid}",
+                crate::api_server::api_keys::PROBE_KEY_PREFIX
+            )))
+        });
     let started = std::time::Instant::now();
     let resp = tokio::time::timeout(
         std::time::Duration::from_secs(30),
         crate::api_server::routes::chat_completions(
             axum::extract::State(shared),
-            None,
+            probe_ext,
             axum::http::HeaderMap::new(),
             bytes,
         ),

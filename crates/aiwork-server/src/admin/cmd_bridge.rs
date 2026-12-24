@@ -558,7 +558,9 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
         "api_model_probe" => {
             let pool: String = arg(&args, "pool")?;
             let model: String = arg(&args, "model")?;
-            block_on_async(api_server_cmd::api_model_probe(pool, model)).and_then(to_json)
+            let account_id: Option<String> = opt_arg(&args, "account_id")?;
+            block_on_async(api_server_cmd::api_model_probe(pool, model, account_id))
+                .and_then(to_json)
         }
         "model_whitelist_get" => to_json(api_server_cmd::model_whitelist_get(state)),
         "model_whitelist_set" => {
@@ -929,6 +931,11 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let user_id = arg(&args, "user_id")?;
             let group_id = opt_arg(&args, "group_id")?;
             qoder::qoder_account_move(state, user_id, group_id).and_then(to_json)
+        }
+        "qoder_account_set_paused" => {
+            let user_id = arg(&args, "user_id")?;
+            let paused: bool = arg(&args, "paused")?;
+            qoder::qoder_account_set_paused(state, user_id, paused).and_then(to_json)
         }
         "qoder_groups_list" => to_json(qoder::qoder_groups_list(state)),
         "qoder_groups_create" => {

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   RefreshCw,
   Download,
   Upload,
@@ -123,8 +124,8 @@ export default function BuddyAccounts() {
   const [oauthStage, setOauthStage] = useState('');
   const [oauthMessage, setOauthMessage] = useState('');
   const [oauthAuthUrl, setOauthAuthUrl] = useState<string | null>(null);
-  // 行内异步操作互斥（凭证续期 / 重新启用）：执行期间该行异步按钮禁用 + spinner
-  const [rowOp, setRowOp] = useState<{ id: string; kind: 'refresh' | 'reenable' } | null>(null);
+  // 行内异步操作互斥（凭证续期 / 重新启用 / 单账号测试）：执行期间该行异步按钮禁用 + spinner
+  const [rowOp, setRowOp] = useState<{ id: string; kind: 'refresh' | 'reenable' | 'test' } | null>(null);
   // 各弹框确认按钮 pending 态（防连点重复触发）
   const [confirmImportBusy, setConfirmImportBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -596,6 +597,32 @@ export default function BuddyAccounts() {
     }
   };
 
+  const handleTestAccount = async (a: WorkBuddyAccountView) => {
+    if (!a.id) return;
+    setRowOp({ id: a.id, kind: 'test' });
+    try {
+      const list = await api.apiServer.unifiedModels(false).catch(() => []);
+      const ids = list
+        .filter((m) => m.sources.some((s) => s.pool === 'buddy'))
+        .map((m) => m.id);
+      const preferred = ['deepseek-v4.1-flash', 'deepseek-v4-flash', 'glm-5.3-flash', 'hy4-preview'];
+      const model =
+        preferred.find((p) => ids.some((id) => id.toLowerCase() === p)) ??
+        ids[0] ??
+        'deepseek-v4.1-flash';
+      const res = await api.apiServer.modelProbe('buddy', model, a.id);
+      if (res.ok) {
+        pushToast('success', `测试通过 (${res.ms}ms) [${res.model}]`);
+      } else {
+        pushToast('error', `测试失败 (${res.ms}ms)：${res.detail}`);
+      }
+    } catch (err) {
+      pushToast('error', `测试失败：${String(err)}`);
+    } finally {
+      setRowOp(null);
+    }
+  };
+
   return (
     <div className="animate-fade-in">
       <PageHeader
@@ -924,6 +951,14 @@ export default function BuddyAccounts() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1">
+                        <button
+                          title={rowOpKind === 'test' ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
+                          onClick={() => void handleTestAccount(a)}
+                          disabled={rowOpKind != null || !a.has_credential}
+                          className={`btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10 ${rowOpKind != null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        >
+                          {rowOpKind === 'test' ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
+                        </button>
                         <button
                           title={rowOpKind === 'refresh' ? '凭证续期中…' : '凭证续期（refreshToken 换新 accessToken）'}
                           onClick={() => void handleRefreshToken(a)}

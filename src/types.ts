@@ -1443,6 +1443,8 @@ export interface QoderAccountView {
   token_expires_at: number | null;
   needs_relogin: boolean;
   relogin_reason: string;
+  /** 手动暂停网关调度（true = 不参与模型请求取号，仍保持签到与续期） */
+  paused?: boolean;
   group_id: string;
   note: string;
   credits_balance: number | null;

@@ -43,6 +43,10 @@ pub enum KeyCheck {
     QuotaExceeded { limit: u64 },
 }
 
+/// 内部单账号测活虚拟 Key 前缀（`__probe__:<pool>:<account_id>`）。
+/// 仅由管理面 `api_model_probe` 在进程内构造，不落库且无法通过外部 `/v1/*` HTTP 鉴权。
+pub const PROBE_KEY_PREFIX: &str = "__probe__:";
+
 /// 鉴权通过后的 Key 约束快照（F-35 + 资源池绑定 + issue #30 混合白名单）
 #[derive(Clone, Debug)]
 pub struct ResolvedKey {
@@ -171,6 +175,20 @@ impl ResolvedKey {
     ///   其中白名单可空（空白名单 + 专一 = 不限账号但锁定专一，F-35 原语义）
     pub fn pool_constraints(&self, pool: &str) -> Option<PoolConstraint> {
         use std::collections::HashSet;
+        if let Some(rest) = self.id.strip_prefix(PROBE_KEY_PREFIX) {
+            if let Some((target_pool, aid)) = rest.split_once(':') {
+                if target_pool == pool && !aid.is_empty() {
+                    return Some(PoolConstraint {
+                        allowed: Some(std::iter::once(aid.to_string()).collect()),
+                        dedicated: Some(aid.to_string()),
+                    });
+                }
+                return Some(PoolConstraint {
+                    allowed: Some(HashSet::new()),
+                    dedicated: None,
+                });
+            }
+        }
         // 组/标签维度已配置时不得提前返回 None（空展开 = 该池排除，非「不限」）
         if self.allowed_accounts.is_empty() && self.dedicated_account.is_empty() && !self.org_constrained {
             return None;
@@ -412,6 +430,28 @@ impl ApiKeysFile {
 /// 组/标签维度在**锁外**经 org_index 展开（D4）：缓存 miss 的 SQLite 读不得持有
 /// KEYS_STATE 全局锁执行（否则阻塞所有并发鉴权与记账）
 pub fn constraints_for(data_dir: &Path, key_id: &str) -> Option<ResolvedKey> {
+    if let Some(rest) = key_id.strip_prefix(PROBE_KEY_PREFIX) {
+        let (pool, account_id) = rest.split_once(':')?;
+        let pool = match pool {
+            "trae" | "buddy" | "buddy-ai" | "qoder" | "qoder-global" | "codearts" | "custom" => {
+                pool
+            }
+            _ => return None,
+        };
+        if account_id.is_empty() {
+            return None;
+        }
+        return Some(ResolvedKey {
+            id: key_id.to_string(),
+            allowed_accounts: vec![account_id.to_string()],
+            schedule_mode: MODE_DEDICATED.to_string(),
+            dedicated_account: account_id.to_string(),
+            bind_pool: pool.to_string(),
+            allowed_groups: Vec::new(),
+            allowed_tags: Vec::new(),
+            org_constrained: false,
+        });
+    }
     let mut rk = {
         let mut reg = KEYS_STATE.lock().unwrap_or_else(|e| e.into_inner());
         entry_or_load(&mut reg, data_dir)
@@ -853,6 +893,18 @@ mod tests {
         }
         assert_eq!(f.keys[0].daily_stats.len(), 90);
         assert_eq!(f.keys[0].daily_stats[0].date, "d30");
+    }
+
+    #[test]
+    fn probe_virtual_key_pins_single_account_and_pool() {
+        let dir = std::path::Path::new(".");
+        let rk = constraints_for(dir, "__probe__:qoder-global:qg-abc123").expect("probe key");
+        let pc = rk.pool_constraints("qoder-global").expect("qoder-global constraint");
+        assert_eq!(pc.dedicated.as_deref(), Some("qg-abc123"));
+        assert!(pc.allowed.unwrap().contains("qg-abc123"));
+        let other = rk.pool_constraints("qoder").expect("other pool excluded");
+        assert!(other.allowed.unwrap().is_empty());
+        assert!(constraints_for(dir, "__probe__:invalid:x").is_none());
     }
 
     #[test]
