@@ -531,30 +531,21 @@ export default function CodeArtsApiService() {
         }
       />
 
-      {/* 积分说明条（资源级）：CodeArts 套餐积分按模型倍率消耗 */}
-      <div className="rounded-xl border border-sky-300/70 bg-sky-50/80 px-3.5 py-2.5 dark:border-sky-700/40 dark:bg-sky-900/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-sky-800 dark:text-sky-200">积分体系说明</span>
-          <span className="rounded bg-sky-200 px-1.5 py-0.5 text-[10px] font-medium text-sky-700 dark:bg-sky-700/50 dark:text-sky-100">
-            本服务消耗套餐积分
+      {/* 积分摘要条（六平台统一单行精简布局） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-sky-300/60 bg-sky-50/70 px-3.5 py-2 text-xs dark:border-sky-700/40 dark:bg-sky-900/10">
+        <span className="rounded bg-sky-200 px-1.5 py-0.5 text-[10px] font-medium text-sky-800 dark:bg-sky-700/50 dark:text-sky-100">
+          CodeArts 套餐积分
+        </span>
+        <span className="ml-auto text-slate-500 dark:text-zinc-400">
+          总余额：
+          <span className="font-bold tabular-nums text-sky-700 dark:text-sky-300">
+            {totalCredits.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
           </span>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-          <span>
-            CodeArts 套餐积分：账号录入后自动按日拉取余额，各模型按倍率消耗；账号池轮换消耗各账号积分，冷却与禁用规则同现有实现。上游接口{' '}
-            <code className="font-mono text-sky-700 dark:text-sky-300">/v1/model/builtin</code> 目录 + SDK-HMAC-SHA256 签名直连。
-          </span>
-          <span className="ml-auto">
-            当前全部账号套餐积分总余额：
-            <span className="font-bold tabular-nums text-sky-700 dark:text-sky-300">
-              {totalCredits.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
-            </span>
-          </span>
-        </div>
+        </span>
       </div>
 
       {/* 池指标行 */}
-      <div className="mt-5 grid grid-cols-3 gap-3">
+      <div className="mt-4 grid grid-cols-3 gap-3">
         <StatCard
           label="可用账号数"
           value={availableCount ?? '—'}

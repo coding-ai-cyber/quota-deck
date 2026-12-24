@@ -479,29 +479,20 @@ export default function BuddyAiApiService() {
         }
       />
 
-      {/* 积分体系说明（对齐国内琥珀横幅：标题+标签+说明行+右余额） */}
-      <div className="rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-amber-800 dark:text-amber-200">积分体系说明</span>
-          <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-700/50 dark:text-amber-100">
-            本服务消耗 buddy-ai 积分
+      {/* 积分摘要条（六平台统一单行精简布局） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
+        <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
+          buddy-ai 积分
+        </span>
+        <span className="ml-auto text-slate-500 dark:text-zinc-400">
+          总余额：
+          <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
+            {withCredits > 0
+              ? totalCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+              : '未知'}
           </span>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-          <span>
-            buddy-ai 积分：打卡 / 套餐获取，各模型按目录积分倍率消耗（免费模型 x0.00 不扣分）；国际档请求由
-            buddy-ai 独立池服务，轮换消耗各账号积分（粘性会话 / 模型级冷却同现有实现）。
-          </span>
-          <span className="ml-auto">
-            含凭证账号积分总余额：
-            <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
-              {withCredits > 0
-                ? totalCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-                : '未知'}
-            </span>
-            <span className="ml-1 opacity-75">（{withCredits}/{accounts.length} 个已取数）</span>
-          </span>
-        </div>
+          <span className="ml-1 opacity-75">（{withCredits}/{accounts.length}）</span>
+        </span>
       </div>
 
       {/* 池指标三卡（对齐国内 grid-cols-3） */}

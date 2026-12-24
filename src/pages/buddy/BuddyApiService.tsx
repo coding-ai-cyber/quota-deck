@@ -508,26 +508,19 @@ export default function BuddyApiService() {
         }
       />
 
-      {/* 积分体系说明（资源级） */}
-      <div className="rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-amber-800 dark:text-amber-200">积分体系说明</span>
-          <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-700/50 dark:text-amber-100">本服务消耗 Buddy 积分</span>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-          <span>
-            Buddy 积分：签到 / 成长中心获取，各模型按倍率消耗；Buddy 目录模型的请求由 WB 账号池服务，
-            轮换消耗各账号积分（粘性会话 / 模型级冷却同现有实现）。
+      {/* 积分摘要条（六平台统一单行精简布局） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
+        <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
+          Buddy 积分
+        </span>
+        <span className="ml-auto text-slate-500 dark:text-zinc-400">
+          总余额：
+          <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
+            {credAccounts.some((a) => a.credits_balance != null)
+              ? totalBuddyCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+              : '未知'}
           </span>
-          <span className="ml-auto">
-            含凭证账号 Buddy 积分总余额：
-            <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
-              {credAccounts.some((a) => a.credits_balance != null)
-                ? totalBuddyCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-                : '未知'}
-            </span>
-          </span>
-        </div>
+        </span>
       </div>
 
       {/* 池指标行 */}

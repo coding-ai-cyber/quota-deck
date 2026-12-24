@@ -433,27 +433,19 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
         }
       />
 
-      {/* 积分体系说明（资源级） */}
-      <div className="rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-amber-800 dark:text-amber-200">积分体系说明</span>
-          <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-700/50 dark:text-amber-100">本服务消耗 Qoder 通用 credits</span>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-          <span>
-            {isGlobal
-              ? 'Qoder 国际版账号池为独立隔离池，通过 qoder-global/模型名 前缀显式调用（api3 → api2 → api1.qoder.sh），与国内池互不混轮。'
-              : 'Qoder 目录模型按倍率消耗通用 credits（x0.0 免费档 ~ x3.2）；Qoder 源模型的请求由 Qoder 账号池服务（CN 网关），轮换消耗各账号 credits（模型级排队冷却同现有实现）。'}
+      {/* 积分摘要条（六平台统一单行精简布局） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
+        <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
+          {isGlobal ? 'Qoder 国际 credits（独立池）' : 'Qoder 国内 credits'}
+        </span>
+        <span className="ml-auto text-slate-500 dark:text-zinc-400">
+          总余额：
+          <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
+            {credAccounts.some((a) => a.credits_balance != null)
+              ? totalQoderCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
+              : '未知'}
           </span>
-          <span className="ml-auto">
-            含凭证账号 Qoder credits 总余额：
-            <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
-              {credAccounts.some((a) => a.credits_balance != null)
-                ? totalQoderCredits.toLocaleString('zh-CN', { maximumFractionDigits: 2 })
-                : '未知'}
-            </span>
-          </span>
-        </div>
+        </span>
       </div>
 
       {/* 池指标行 */}

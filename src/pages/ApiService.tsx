@@ -1,18 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { RefreshCw, Activity, Eraser, Save, Layers, Pencil, Download, ToggleLeft, Gauge, Copy } from 'lucide-react';
-import {
-  BarChart,
-  Bar,
-  XAxis,
-  YAxis,
-  ResponsiveContainer,
-  Tooltip,
-  CartesianGrid,
-} from 'recharts';
 import PageHeader from '../components/PageHeader';
 import { Badge, Modal, Spinner, StatCard } from '../components/ui';
 import { useAppStore } from '../store';
-import { useIsDark } from '../lib/useIsDark';
 import { api } from '../lib/tauri';
 import { withMinDelay } from '../lib/delay';
 import { gatewayBaseUrl } from '../lib/gateway';
@@ -55,7 +45,6 @@ export default function ApiService() {
   const accounts = useAppStore((s) => s.accounts);
   const refreshAccounts = useAppStore((s) => s.refreshAccounts);
   const toast = useAppStore((s) => s.pushToast);
-  const isDark = useIsDark();
 
   // ---- 池指标 / 账号池 ----
   const [poolStatus, setPoolStatus] = useState<PoolStatus[]>([]);
@@ -89,13 +78,6 @@ export default function ApiService() {
   const [refreshingPool, setRefreshingPool] = useState(false);
   // 当日活跃账号数据源（今日用量桶的账号维度计数）
   const [usage, setUsage] = useState<UsageDayView[]>([]);
-  // 近 30 天四池用量（T12d 堆叠柱状图；null = 加载失败不展示）
-  const [usage30, setUsage30] = useState<{
-    trae: UsageDayView[];
-    wb: UsageDayView[];
-    custom: UsageDayView[];
-    qoder: UsageDayView[];
-  } | null>(null);
 
   // ---- 模型目录（Trae 源） ----
   const [models, setModels] = useState<UnifiedModel[]>([]);
@@ -146,7 +128,6 @@ export default function ApiService() {
     void refreshStatus();
     void loadGroups();
     void loadTodayUsage();
-    void loadUsage30();
     void loadModels();
     api.apiServer
       .dispatchPolicyGet()
@@ -161,21 +142,6 @@ export default function ApiService() {
       setUsage(await api.apiServer.usageStats(1));
     } catch {
       /* 加载失败按无数据处理 */
-    }
-  }, []);
-
-  // 近 30 天四池用量（T12d：网关请求趋势堆叠柱状图数据源）
-  const loadUsage30 = useCallback(async () => {
-    try {
-      const [trae, wb, custom, qoder] = await Promise.all([
-        api.apiServer.usageStats(30),
-        api.apiServer.wbUsageStats(30),
-        api.apiServer.customUsageStats(30),
-        api.apiServer.qoderUsageStats(30),
-      ]);
-      setUsage30({ trae, wb, custom, qoder });
-    } catch {
-      setUsage30(null);
     }
   }, []);
 
@@ -618,34 +584,6 @@ export default function ApiService() {
   const activeToday =
     usage.find((d) => d.date === todayKey)?.accounts.filter((a) => a.requests > 0).length ?? 0;
 
-  // 近 30 天四池堆叠数据（T12d）：四池用量按日合并，自然日序列补 0 保持 X 轴连续
-  const usage30Data = useMemo(() => {
-    if (!usage30) return null;
-    const map = new Map<string, { trae: number; wb: number; custom: number; qoder: number }>();
-    const add = (arr: UsageDayView[], key: 'trae' | 'wb' | 'custom' | 'qoder') =>
-      arr.forEach((d) => {
-        const rec = map.get(d.date) ?? { trae: 0, wb: 0, custom: 0, qoder: 0 };
-        rec[key] += d.total_requests;
-        map.set(d.date, rec);
-      });
-    add(usage30.trae, 'trae');
-    add(usage30.wb, 'wb');
-    add(usage30.custom, 'custom');
-    add(usage30.qoder, 'qoder');
-    const out: { label: string; trae: number; wb: number; custom: number; qoder: number }[] = [];
-    for (let i = 29; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 86400000);
-      const key = `${d.getFullYear()}-${`${d.getMonth() + 1}`.padStart(2, '0')}-${`${d.getDate()}`.padStart(2, '0')}`;
-      const rec = map.get(key) ?? { trae: 0, wb: 0, custom: 0, qoder: 0 };
-      out.push({ label: key.slice(5), trae: rec.trae, wb: rec.wb, custom: rec.custom, qoder: rec.qoder });
-    }
-    return out;
-  }, [usage30]);
-  const usage30Total =
-    usage30Data?.reduce((s, d) => s + d.trae + d.wb + d.custom + d.qoder, 0) ?? 0;
-  const hasUsage30 =
-    usage30Data?.some((d) => d.trae + d.wb + d.custom + d.qoder > 0) ?? false;
-
   // 账号池仅展示/可选有通用积分的账号（本服务消耗通用积分，零积分账号无法服务请求）
   const poolAccounts = useMemo(
     () => accounts.filter((a) => (a.general_credits ?? 0) > 0),
@@ -674,28 +612,21 @@ export default function ApiService() {
         }
       />
 
-      {/* 积分体系说明（资源级） */}
-      <div className="rounded-xl border border-amber-300/70 bg-amber-50/80 px-3.5 py-2.5 dark:border-amber-700/40 dark:bg-amber-900/10">
-        <div className="flex flex-wrap items-center gap-2">
-          <span className="text-xs font-semibold text-amber-800 dark:text-amber-200">积分体系说明</span>
-          <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:bg-amber-700/50 dark:text-amber-100">本服务消耗通用积分</span>
-        </div>
-        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
-          <span>
-            Trae 通用积分（product_id 208）：签到 / 活动获取，各模型按倍率消耗；账号池轮换消耗各账号积分，冷却与禁用规则同现有实现。上游接口{' '}
-            <code className="font-mono text-amber-700 dark:text-amber-300">llm_utils_chat</code>，明文 JSON。
+      {/* 积分摘要条（六平台统一单行精简布局） */}
+      <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300/60 bg-amber-50/70 px-3.5 py-2 text-xs dark:border-amber-700/40 dark:bg-amber-900/10">
+        <span className="rounded bg-amber-200 px-1.5 py-0.5 text-[10px] font-medium text-amber-800 dark:bg-amber-700/50 dark:text-amber-100">
+          Trae 通用积分
+        </span>
+        <span className="ml-auto text-slate-500 dark:text-zinc-400">
+          总余额：
+          <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
+            {totalGeneral.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
           </span>
-          <span className="ml-auto">
-            当前全部账号通用积分总余额：
-            <span className="font-bold tabular-nums text-amber-700 dark:text-amber-300">
-              {totalGeneral.toLocaleString('zh-CN', { maximumFractionDigits: 0 })}
-            </span>
-          </span>
-        </div>
+        </span>
       </div>
 
       {/* 池指标行 */}
-      <div className="mt-5 grid grid-cols-3 gap-3">
+      <div className="mt-4 grid grid-cols-3 gap-3">
         <StatCard
           label="可用账号数"
           value={availableCount}
@@ -720,77 +651,7 @@ export default function ApiService() {
         />
       </div>
 
-      {/* 近 30 天网关请求趋势（T12d：四池堆叠柱状图，无请求日补 0 保持 X 轴连续） */}
-      {usage30Data && hasUsage30 && (
-        <div className="mt-5 card p-5">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h3 className="font-medium">近 30 天网关请求趋势</h3>
-            <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
-              <span className="flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full" style={{ background: '#6366f1' }} />
-                Trae 池
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full" style={{ background: '#f59e0b' }} />
-                Buddy 池
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full" style={{ background: '#10b981' }} />
-                自定义模型
-              </span>
-              <span className="flex items-center gap-1">
-                <span className="inline-block h-2 w-2 rounded-full" style={{ background: '#06b6d4' }} />
-                Qoder 池
-              </span>
-              <span className="tabular-nums">合计 {usage30Total.toLocaleString()} 次</span>
-            </div>
-          </div>
-          <div className="h-56">
-            <ResponsiveContainer>
-              <BarChart data={usage30Data} margin={{ top: 8, right: 16, left: 0, bottom: 4 }}>
-                <CartesianGrid
-                  strokeDasharray="3 3"
-                  stroke={isDark ? '#3f3f46' : '#e2e8f0'}
-                  opacity={0.25}
-                  vertical={false}
-                />
-                <XAxis
-                  dataKey="label"
-                  tick={{ fontSize: 11, fill: isDark ? '#a1a1aa' : '#94a3b8' }}
-                  axisLine={{ stroke: isDark ? '#3f3f46' : '#e2e8f0' }}
-                  tickLine={false}
-                  interval={4}
-                />
-                <YAxis
-                  tick={{ fontSize: 11, fill: isDark ? '#a1a1aa' : '#94a3b8' }}
-                  axisLine={false}
-                  tickLine={false}
-                  width={48}
-                  allowDecimals={false}
-                />
-                <Tooltip
-                  cursor={{ fill: isDark ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.04)' }}
-                  contentStyle={{
-                    fontSize: 12,
-                    borderRadius: 10,
-                    border: `1px solid ${isDark ? '#3f3f46' : '#e2e8f0'}`,
-                    background: isDark ? '#18181b' : '#fff',
-                    color: isDark ? '#e4e4e7' : '#1e293b',
-                    boxShadow: '0 6px 16px rgba(0,0,0,0.1)',
-                    padding: '8px 12px',
-                  }}
-                />
-                <Bar dataKey="trae" name="Trae 池" stackId="pool" fill="#6366f1" />
-                <Bar dataKey="wb" name="Buddy 池" stackId="pool" fill="#f59e0b" />
-                <Bar dataKey="custom" name="自定义模型" stackId="pool" fill="#10b981" />
-                <Bar dataKey="qoder" name="Qoder 池" stackId="pool" fill="#06b6d4" />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </div>
-      )}
-
-      <div className="mt-5 grid grid-cols-1 items-stretch gap-5 lg:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 items-stretch gap-4 lg:grid-cols-2">
         {/* 账号池选择（资源级，现有功能原样迁移） */}
         <div className="card flex flex-col p-5">
           <div className="mb-4 flex items-center justify-between">
