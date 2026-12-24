@@ -13,7 +13,7 @@ export default function PageHeader({
   leftExtra?: ReactNode;
 }) {
   return (
-    <div className="mb-5 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
+    <div className="relative z-20 mb-5 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
       <div className="flex shrink-0 items-center gap-3">
         <div className="h-7 w-1 rounded-full bg-gradient-to-b from-brand-500 to-sky-400" />
         <div>

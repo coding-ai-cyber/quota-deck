@@ -86,7 +86,7 @@ export default function AccountToolbar({
       )}
 
       {/* 分段工具轨：刷新 | 分组 | 标签 | 更多（导入 / 导出 / 低频维护动作） */}
-      <div className="inline-flex h-9 items-center rounded-xl border border-slate-200/90 bg-white/80 p-0.5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/75">
+      <div className="relative z-20 inline-flex h-9 items-center rounded-xl border border-slate-200/90 bg-white/80 p-0.5 shadow-sm backdrop-blur-sm dark:border-zinc-800 dark:bg-zinc-900/75">
         <button
           type="button"
           onClick={onRefresh}
@@ -146,7 +146,7 @@ export default function AccountToolbar({
               {open && (
                 <div
                   role="menu"
-                  className="animate-fade-in absolute right-0 top-10 z-30 min-w-[148px] rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-soft-lg backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/95"
+                  className="animate-fade-in absolute right-0 top-10 z-50 min-w-[148px] rounded-xl border border-slate-200/90 bg-white/95 p-1 shadow-soft-lg backdrop-blur-md dark:border-zinc-800 dark:bg-zinc-900/95"
                 >
                   {moreItems.map((item) => (
                     <button
