@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   AlertTriangle,
   Download,
   Eye,
@@ -104,11 +105,37 @@ export default function Accounts() {
   const [deleteBusy, setDeleteBusy] = useState(false);
   // 行内操作互斥（审查 F3.5，对齐 Buddy 版 rowOp）：解除冷却/刷新 JWT 期间禁重复触发
   const [rowOpUid, setRowOpUid] = useState<string | null>(null);
+  const [testingUid, setTestingUid] = useState<string | null>(null);
   // 分选操作：null 表示全部账号，非空表示仅导出勾选账号
   const [exportIds, setExportIds] = useState<string[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
+
+  const handleTestAccount = async (a: AccountView) => {
+    setTestingUid(a.user_id);
+    try {
+      const list = await api.apiServer.unifiedModels(false).catch(() => []);
+      const ids = list
+        .filter((m) => m.sources.some((s) => s.pool === 'trae'))
+        .map((m) => m.id);
+      const preferred = ['deepseek-v4.1-flash', 'glm-5.3-flash', 'qwen3.8-flash', 'deepseek-v4-flash'];
+      const model =
+        preferred.find((p) => ids.some((id) => id.toLowerCase() === p)) ??
+        ids[0] ??
+        'deepseek-v4.1-flash';
+      const res = await api.apiServer.modelProbe('trae', model, a.user_id);
+      if (res.ok) {
+        toast('success', `测试通过 (${res.ms}ms) [${res.model}]`);
+      } else {
+        toast('error', `测试失败 (${res.ms}ms)：${res.detail}`);
+      }
+    } catch (err) {
+      toast('error', `测试失败：${String(err)}`);
+    } finally {
+      setTestingUid(null);
+    }
+  };
 
   const filtered = useMemo(() => {
     if (filter === 'all') return accounts;
@@ -670,6 +697,14 @@ export default function Accounts() {
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex justify-end gap-1">
+                        <button
+                          title={testingUid === a.user_id ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
+                          onClick={() => void handleTestAccount(a)}
+                          disabled={testingUid !== null || rowOpUid !== null}
+                          className="btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
+                        >
+                          {testingUid === a.user_id ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
+                        </button>
                         <button title="编辑账号" onClick={() => setEditTarget(a)} className="btn-ghost !p-2">
                           <Pencil size={14} />
                         </button>
