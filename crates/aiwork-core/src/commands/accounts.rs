@@ -349,9 +349,9 @@ pub fn accounts_import(
     // 落库成功后再批量写绑定，避免主体保存失败时绑定已先行落库的半程状态
     let mut tag_bindings: Vec<(String, Vec<String>)> = Vec::new();
     for (_, entry) in selected {
-        // 兼容导出格式(userId/cloudIdeJwt/dcId)与原始格式(UserID/jwt/dc_id)
+        // 兼容导出格式(userId/cloudIdeJwt/dcId)、原始格式(UserID/jwt/dc_id)及 trae2api-hub(uid/token/refresh_token)
         let user_id = pick_str(entry, &["userId", "UserID", "user_id", "uid"]);
-        let jwt = pick_str(entry, &["cloudIdeJwt", "jwt"]).unwrap_or_default();
+        let jwt = pick_str(entry, &["cloudIdeJwt", "jwt", "token"]).unwrap_or_default();
         // 无 user_id 字段时尝试从 JWT 解析
         let uid = match user_id {
             Some(u) => Some(u),
@@ -561,7 +561,7 @@ pub fn accounts_import_preview(
         .enumerate()
         .map(|(index, entry)| {
             let user_id = pick_str(entry, &["userId", "UserID", "user_id", "uid"]);
-            let jwt = pick_str(entry, &["cloudIdeJwt", "jwt"]).unwrap_or_default();
+            let jwt = pick_str(entry, &["cloudIdeJwt", "jwt", "token"]).unwrap_or_default();
             let uid = match user_id {
                 Some(u) => Some(u),
                 None if !jwt.trim().is_empty() => jwt::parse(&jwt).user_id,
@@ -2702,6 +2702,44 @@ mod tests {
             .map(|a| a["userId"].as_str().unwrap_or(""))
             .collect();
         assert_eq!(uids, vec!["u1", "u3"], "仅命中账号入导出文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn accounts_import_accepts_trae2api_hub_token_field() {
+        let dir = std::env::temp_dir().join(format!(
+            "twa_import_hub_tok_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let state = AppState::with_data_dir(dir.clone());
+        let json = serde_json::json!({
+            "format": "trae-accounts",
+            "version": 1,
+            "accounts": [{
+                "uid": "u-hub-1",
+                "token": "eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOiJ1LWh1Yi0xIn0.sig",
+                "refresh_token": "rt-hub-1"
+            }]
+        })
+        .to_string();
+        let preview = accounts_import_preview(&state, json.clone()).expect("preview");
+        assert_eq!(preview.accounts.len(), 1);
+        assert!(preview.accounts[0].has_jwt);
+        assert_eq!(preview.accounts[0].user_id.as_deref(), Some("u-hub-1"));
+
+        let report = accounts_import(&state, json, None).expect("import");
+        assert_eq!(report.added, 1);
+        let saved = crate::vault::load_accounts(&state);
+        assert_eq!(saved.accounts.len(), 1);
+        assert_eq!(
+            saved.accounts[0].jwt,
+            "eyJhbGciOiJIUzI1NiJ9.eyJ1aWQiOiJ1LWh1Yi0xIn0.sig"
+        );
+        assert_eq!(saved.accounts[0].refresh_token.as_deref(), Some("rt-hub-1"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
