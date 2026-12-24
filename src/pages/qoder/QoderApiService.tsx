@@ -33,6 +33,7 @@ import type {
  */
 
 export default function QoderApiService({ region }: { region?: 'cn' | 'global' } = {}) {
+  const isGlobal = region === 'global';
   const pushToast = useAppStore((s) => s.pushToast);
   const [pool, setPool] = useState<ApiPoolFile | null>(null);
   const [qoderEnabled, setQoderEnabled] = useState(false);
@@ -57,8 +58,9 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
   // 输入永远清不掉 DB 旧值）
   const loadedQoderReserveRef = useRef<number | null>(null);
   // 账号池选择（对齐 Buddy）：null = 未自定义（fail-open 全量，显示为全选）；
-  // 值域 = a.id（qd- 前缀账号 id）；分组筛选空集 = 不限分组
+  // 国内值域 = qd- 前缀，国际值域 = qg- 前缀（独立白名单互不混用）
   const [qoderUids, setQoderUids] = useState<string[] | null>(null);
+  const [qoderGlobalUids, setQoderGlobalUids] = useState<string[] | null>(null);
   const [qoderPoolGroups, setQoderPoolGroups] = useState<Set<string>>(new Set());
   const [qoderGroups, setQoderGroups] = useState<GroupView[]>([]);
   // 共享标签筛选（P2 需求④）：与分组筛选取交集（D5），空 = 不限标签
@@ -153,6 +155,9 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
         loadedQoderReserveRef.current = pf.qoder_reserve_credits ?? null;
         // 空数组 = fail-open（全部自动入池）→ 视为未自定义，显示为全选（对齐 Buddy）
         setQoderUids(pf.qoder_enabled_uids?.length ? pf.qoder_enabled_uids : null);
+        setQoderGlobalUids(
+          pf.qoder_global_enabled_uids?.length ? pf.qoder_global_enabled_uids : null,
+        );
         // 分组筛选：空 = 不限（全部参与）
         setQoderPoolGroups(new Set(pf.qoder_group_ids ?? []));
         // 标签筛选：空 = 不限（与分组合取交集，D5）
@@ -228,8 +233,8 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
     try {
       await withMinDelay(
         api.apiServer.poolSet(pool?.enabled_uids ?? [], pool?.strategy, pool?.group_ids, {
-          qoderEnabled,
-          qoderGlobalEnabled,
+          ...(region !== 'global' ? { qoderEnabled } : {}),
+          ...(region !== 'cn' ? { qoderGlobalEnabled } : {}),
           qoderHedgeThresholdMs,
           qoderStickyEnabled,
           qoderAccountConcurrencyLimit,
@@ -238,7 +243,8 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
           // issue #91 per-pool 化：null = 跟随全局（后端 None = 保留原值不覆盖语义一致）
           ...(qoderReserveCredits !== null ? { qoderReserveCredits } : {}),
           // null = 未自定义（后端保留原值保持 fail-open）；数组 = 白名单覆盖（[] = 清空恢复全量）
-          ...(qoderUids !== null ? { qoderUids } : {}),
+          ...(region !== 'global' && qoderUids !== null ? { qoderUids } : {}),
+          ...(region === 'global' && qoderGlobalUids !== null ? { qoderGlobalUids } : {}),
           qoderGroupIds: Array.from(qoderPoolGroups),
           qoderTagIds: Array.from(qoderPoolTags),
         }),
@@ -345,14 +351,25 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
     }
   };
 
-  const credAccounts = useMemo(() => accounts.filter((a) => a.has_credential), [accounts]);
+  // 按区域严格拆分账号池展示：后端 qoder_pool(cn) / qoder_global_pool(global) 本就隔离，
+  // 本页此前未按 region 过滤导致两页看到同一批账号
+  const credAccounts = useMemo(
+    () =>
+      accounts.filter((a) => {
+        if (!a.has_credential) return false;
+        if (!region) return true;
+        return isGlobal ? a.region === 'global' : a.region !== 'global';
+      }),
+    [accounts, region, isGlobal],
+  );
 
-  // 生效白名单：未自定义（null）= 全量含凭证账号（与后端 fail-open 默认一致）；
-  // 值域 = a.id（qd- 前缀账号 id）
-  const qoderSelected = qoderUids ?? credAccounts.map((a) => a.id);
+  // 生效白名单：未自定义（null）= 当前区域全量含凭证账号（与后端 fail-open 默认一致）
+  const activeUids = isGlobal ? qoderGlobalUids : qoderUids;
+  const setActiveUids = isGlobal ? setQoderGlobalUids : setQoderUids;
+  const qoderSelected = activeUids ?? credAccounts.map((a) => a.id);
   const toggleQoderUid = (id: string) => {
-    const base = qoderUids ?? credAccounts.map((a) => a.id);
-    setQoderUids(base.includes(id) ? base.filter((u) => u !== id) : [...base, id]);
+    const base = activeUids ?? credAccounts.map((a) => a.id);
+    setActiveUids(base.includes(id) ? base.filter((u) => u !== id) : [...base, id]);
   };
 
   // 分组筛选实时预览（对齐 Buddy/Trae T10）：GroupView.uids 值域 = a.id，与白名单同域；
@@ -387,8 +404,14 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
   // 今日使用 = 当日被调度使用；池内 = 勾选且符合分组筛选的账号数
   const todayKey = new Date().toLocaleDateString('sv-SE');
   const healthyCount = credAccounts.filter((a) => !a.needs_relogin).length;
+  const credAccountNames = useMemo(
+    () => new Set(credAccounts.flatMap((a) => [a.id, a.nickname, a.uid].filter(Boolean))),
+    [credAccounts],
+  );
   const activeToday =
-    usage.find((d) => d.date === todayKey)?.accounts.filter((a) => a.requests > 0).length ?? 0;
+    usage
+      .find((d) => d.date === todayKey)
+      ?.accounts.filter((a) => a.requests > 0 && credAccountNames.has(a.name)).length ?? 0;
   const totalQoderCredits = useMemo(
     () => credAccounts.reduce((s, a) => s + (a.credits_balance ?? 0), 0),
     [credAccounts],
@@ -397,8 +420,12 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
   return (
     <div className="animate-fade-in">
       <PageHeader
-        title="Qoder · 资源调度"
-        desc="服务资源池管理 · 上游开关与模型目录 · 资源提供给API网关使用"
+        title={isGlobal ? 'Qoder 国际 · 资源调度' : region === 'cn' ? 'Qoder 国内 · 资源调度' : 'Qoder · 资源调度'}
+        desc={
+          isGlobal
+            ? '国际版独立资源池（qoder-global/*）· api3 → api2 → api1.qoder.sh · 与国内池隔离'
+            : '服务资源池管理 · 上游开关与模型目录 · 资源提供给API网关使用'
+        }
         actions={
           <button className="btn-outline" onClick={() => void refresh()} disabled={refreshing}>
             <RefreshCw size={15} className={refreshing ? 'animate-spin' : ''} /> 刷新
@@ -414,8 +441,9 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
         </div>
         <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-500 dark:text-zinc-400">
           <span>
-            Qoder 目录模型按倍率消耗通用 credits（x0.0 免费档 ~ x3.2）；Qoder 源模型的请求由
-            Qoder 账号池服务（CN 网关），轮换消耗各账号 credits（模型级排队冷却同现有实现）。
+            {isGlobal
+              ? 'Qoder 国际版账号池为独立隔离池，通过 qoder-global/模型名 前缀显式调用（api3 → api2 → api1.qoder.sh），与国内池互不混轮。'
+              : 'Qoder 目录模型按倍率消耗通用 credits（x0.0 免费档 ~ x3.2）；Qoder 源模型的请求由 Qoder 账号池服务（CN 网关），轮换消耗各账号 credits（模型级排队冷却同现有实现）。'}
           </span>
           <span className="ml-auto">
             含凭证账号 Qoder credits 总余额：
@@ -469,11 +497,11 @@ export default function QoderApiService({ region }: { region?: 'cn' | 'global' }
                   <>
                     <button
                       className="btn-ghost px-2 py-0.5 text-xs"
-                      onClick={() => setQoderUids(credAccounts.map((a) => a.id))}
+                      onClick={() => setActiveUids(credAccounts.map((a) => a.id))}
                     >
                       全选
                     </button>
-                    <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => setQoderUids([])}>
+                    <button className="btn-ghost px-2 py-0.5 text-xs" onClick={() => setActiveUids([])}>
                       清空
                     </button>
                   </>
