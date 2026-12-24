@@ -790,7 +790,7 @@ export interface ApiPoolFile {
   qoder_enabled?: boolean;
   /** Qoder 国际版（qoder-global）独立池上游开关（显式开启制，默认关） */
   qoder_global_enabled?: boolean;
-  /** Qoder 国际版池入池白名单（qoder-global: 账号 id）；空 = fail-open 全部国际版含凭证账号入池 */
+  /** Qoder 国际版池入池白名单（qg- 账号 id）；空 = fail-open 全部国际版含凭证账号入池 */
   qoder_global_enabled_uids?: string[];
   /** Qoder 竞速对冲阈值毫秒（F-80-余 v2）：首字节超阈值向第二账号发对冲请求；0 = 关闭 */
   qoder_hedge_threshold_ms?: number;

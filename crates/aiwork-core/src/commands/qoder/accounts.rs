@@ -17,7 +17,10 @@ use crate::tasks::qoder_common::{self, QoderCreds, QoderRegion};
 
 fn short_id_suffix(id: &str) -> &str {
     let tail = id.rsplit(':').next().unwrap_or(id);
-    let tail = tail.strip_prefix("qd-").unwrap_or(tail);
+    let tail = tail
+        .strip_prefix("qd-")
+        .or_else(|| tail.strip_prefix("qg-"))
+        .unwrap_or(tail);
     let end = tail.len().min(6);
     &tail[..end]
 }

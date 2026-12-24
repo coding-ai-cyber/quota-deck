@@ -233,7 +233,10 @@ fn import_device_creds(
 
     let suffix = {
         let t = id.rsplit(':').next().unwrap_or(&id);
-        let t = t.strip_prefix("qd-").unwrap_or(t);
+        let t = t
+            .strip_prefix("qd-")
+            .or_else(|| t.strip_prefix("qg-"))
+            .unwrap_or(t);
         &t[..t.len().min(6)]
     };
     let uid_prefix: String = uid.chars().take(12).collect();

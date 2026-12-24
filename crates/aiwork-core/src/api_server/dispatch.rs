@@ -112,6 +112,93 @@ pub(crate) fn split_pool_prefix(model: &str) -> Option<(TargetPool, &str)> {
     Some((TargetPool::parse(prefix)?, bare.trim()))
 }
 
+/// 拆分尾部日期标签：支持 `-YYYY-MM-DD` / `-YYYYMMDD` / `-MMDD`（校验月日范围）。
+/// 返回 `(无日期基名, 归一化排序键)`；非日期后缀（如 `-v2`、`-1`、`-1429`）返回 None。
+fn split_date_suffix(model: &str) -> Option<(&str, String)> {
+    let s = model.trim();
+    let bs = s.as_bytes();
+    // -YYYY-MM-DD (11 bytes)
+    if bs.len() > 11 {
+        let cut = bs.len() - 11;
+        let t = &bs[cut..];
+        if t[0] == b'-'
+            && t[5] == b'-'
+            && t[8] == b'-'
+            && t[1..5].iter().all(u8::is_ascii_digit)
+            && t[6..8].iter().all(u8::is_ascii_digit)
+            && t[9..11].iter().all(u8::is_ascii_digit)
+        {
+            let y: u32 = s[cut + 1..cut + 5].parse().unwrap_or(0);
+            let m: u32 = s[cut + 6..cut + 8].parse().unwrap_or(0);
+            let d: u32 = s[cut + 9..cut + 11].parse().unwrap_or(0);
+            if (2020..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((&s[..cut], format!("{y:04}{m:02}{d:02}")));
+            }
+        }
+    }
+    // -YYYYMMDD (9 bytes)
+    if bs.len() > 9 {
+        let cut = bs.len() - 9;
+        let t = &bs[cut..];
+        if t[0] == b'-' && t[1..].iter().all(u8::is_ascii_digit) {
+            let y: u32 = s[cut + 1..cut + 5].parse().unwrap_or(0);
+            let m: u32 = s[cut + 5..cut + 7].parse().unwrap_or(0);
+            let d: u32 = s[cut + 7..cut + 9].parse().unwrap_or(0);
+            if (2020..=2099).contains(&y) && (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((&s[..cut], s[cut + 1..].to_string()));
+            }
+        }
+    }
+    // -MMDD (5 bytes)
+    if bs.len() > 5 {
+        let cut = bs.len() - 5;
+        let t = &bs[cut..];
+        if t[0] == b'-' && t[1..].iter().all(u8::is_ascii_digit) {
+            let m: u32 = s[cut + 1..cut + 3].parse().unwrap_or(0);
+            let d: u32 = s[cut + 3..cut + 5].parse().unwrap_or(0);
+            if (1..=12).contains(&m) && (1..=31).contains(&d) {
+                return Some((&s[..cut], format!("0000{m:02}{d:02}")));
+            }
+        }
+    }
+    None
+}
+
+/// 去除尾部日期标签后的小写模型族键（仅用于跨日期别名兜底匹配，不改动 canonical_id）。
+fn base_model_key(model: &str) -> String {
+    let lower = canonical_id(model);
+    match split_date_suffix(&lower) {
+        Some((base, _)) => base.to_string(),
+        None => lower,
+    }
+}
+
+/// 精确匹配未命中时的同族日期变体兜底：优先无日期基名，其次最新日期键。
+fn find_date_variant<'a, T, F>(items: &'a [T], requested: &str, id_of: F) -> Option<&'a T>
+where
+    F: Fn(&T) -> &str,
+{
+    let target_key = base_model_key(requested);
+    if target_key.is_empty() {
+        return None;
+    }
+    let mut best: Option<((u8, String), &'a T)> = None;
+    for item in items {
+        let lower = canonical_id(id_of(item));
+        let (base, rank) = match split_date_suffix(&lower) {
+            Some((b, d)) => (b, (0u8, d)),
+            None => (lower.as_str(), (1u8, String::new())),
+        };
+        if base != target_key {
+            continue;
+        }
+        if best.as_ref().map_or(true, |(cur, _)| rank > *cur) {
+            best = Some((rank, item));
+        }
+    }
+    best.map(|(_, item)| item)
+}
+
 // ==================== 调度策略配置（§4.2） ====================
 
 /// 池间调度策略
@@ -748,7 +835,18 @@ pub fn resolve_target(
         if !state.qoder_global_enabled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(DispatchError::QoderDisabled);
         }
-        let Some(entry) = qoder_upstream::resolve_strict(model, qoder_upstream::QoderRegion::Global) else {
+        let global_entry = qoder_upstream::resolve_strict(model, qoder_upstream::QoderRegion::Global)
+            .or_else(|| {
+                let list: Vec<Value> = qoder_upstream::list()
+                    .into_iter()
+                    .filter(|m| m.get("region").and_then(Value::as_str) == Some("global"))
+                    .collect();
+                find_date_variant(&list, model, |m| {
+                    m.get("id").and_then(Value::as_str).unwrap_or("")
+                })
+                .cloned()
+            });
+        let Some(entry) = global_entry else {
             return Err(DispatchError::NoHealthy(
                 TargetPool::QoderGlobal,
                 Some(format!("model {model} not in Qoder Global catalog")),
@@ -812,9 +910,17 @@ pub fn resolve_target(
     // 关闭时「Intl 专属 id 且不在 Trae 列表」的模型四源全不可用 → 503 NoHealthy(Trae)，
     // 而改动前是 Trae 透传语义（上游如实报错），且 503 文案指向「Trae 池无健康账号」
     // 误导排障。关闭态即保持既有透传语义，零行为变化
-    let cn_hit = super::wb_catalog::find(&catalog, &r.model).is_some();
-    let intl_entry = super::wb_catalog::find(&intl_catalog, &r.model)
-        .or_else(|| super::wb_catalog::find(&intl_catalog, model));
+    let cn_hit_exact = super::wb_catalog::find(&catalog, &r.model).is_some();
+    let cn_variant = if !cn_hit_exact && r.stage == "direct" {
+        find_date_variant(&catalog, model, |m| m.id.as_str()).map(|m| m.id.clone())
+    } else {
+        None
+    };
+    let cn_hit = cn_hit_exact || cn_variant.is_some();
+    let buddy_cn_model = cn_variant.unwrap_or_else(|| r.model.clone());
+    let intl_entry = super::wb_catalog::find(&intl_catalog, &buddy_cn_model)
+        .or_else(|| super::wb_catalog::find(&intl_catalog, model))
+        .or_else(|| find_date_variant(&intl_catalog, model, |m| m.id.as_str()));
     // 审查修复（第2项）：CN+Intl 双收录判定——CN 目录命中且 Intl 目录同收录，
     // 国际档开启时 buddy-ai 池可服务（available 门控放行依据）
     let buddy_in_both = cn_hit && intl_entry.is_some();
@@ -855,7 +961,7 @@ pub fn resolve_target(
         {
             (
                 wb_model_route::cheapest_catalog_model_filtered(&catalog, &in_wl_intl)
-                    .unwrap_or_else(|| r.model.clone()),
+                    .unwrap_or_else(|| buddy_cn_model.clone()),
                 "bg",
             )
         } else if !buddy_intl_only
@@ -869,18 +975,18 @@ pub fn resolve_target(
         {
             (
                 wb_model_route::flash_catalog_model_filtered(&catalog, &in_wl_intl)
-                    .unwrap_or_else(|| r.model.clone()),
+                    .unwrap_or_else(|| buddy_cn_model.clone()),
                 "longctx",
             )
         } else {
-            (r.model.clone(), "")
+            (buddy_cn_model.clone(), "")
         }
     } else {
-        (r.model.clone(), "")
+        (buddy_cn_model.clone(), "")
     };
     // issue #239：候选改写失败回落原模型（如白名单交集为空）时降级未实际发生，
     // reason 归一化为空——degraded 只标注真实改写
-    if buddy_final_model == r.model {
+    if buddy_final_model == buddy_cn_model {
         downgrade_reason = "";
     }
     // issue #184 修复（可观测性）：降级改写模型名必须落 app_log——
@@ -888,17 +994,17 @@ pub fn resolve_target(
     // 此处为选池前的候选改写（改写候选未必最终中选），日志注明
     // 「实际生效以选池结果为准」，避免被读作已降级生效
     // 审查修复：候选改回请求原名（候选 == model）时无实际改写发生，不落日志
-    if !downgrade_reason.is_empty() && buddy_final_model != r.model && buddy_final_model != model {
+    if !downgrade_reason.is_empty() && buddy_final_model != buddy_cn_model && buddy_final_model != model {
         crate::fs_utils::app_log(
             &state.data_dir,
             &format!(
                 "dispatch downgrade (候选改写，实际生效以选池结果为准): requested={} routed={} -> cn_candidate={} reason={}",
-                model, r.model, buddy_final_model, downgrade_reason
+                model, buddy_cn_model, buddy_final_model, downgrade_reason
             ),
         );
     }
-    let buddy_hit = super::wb_catalog::find(&catalog, &r.model)
-            .map(|_| (buddy_final_model.clone(), r.effort_hint.clone()))
+    let buddy_hit = cn_hit
+            .then(|| (buddy_final_model.clone(), r.effort_hint.clone()))
             .or(intl_hit);
 
     // ③ Trae 源判定：canonical_id 命中 Trae 模型列表；未命中任何目录时保持
@@ -923,15 +1029,32 @@ pub fn resolve_target(
     // 执行，区域分流见 qoder_route 注释。final model 取目录归一化 id。
     // v1 不做路由后缀剥离（-thinking/-max 是 WB/Trae 侧机制），请求素材由执行路径按条目再查
     let qoder_hit = qoder_upstream::resolve(model, qoder_upstream::QoderRegion::Cn)
-        .and_then(|entry| entry.get("id").and_then(Value::as_str).map(str::to_string));
-    // ③⁻ CodeArts 源判定：目录 canonical 命中（upstream_key/model_id 由执行路径
-    // 再查 codearts_catalog::resolve；此处只做源存在性与归一化 id 判定）
-    let codearts_hit = crate::tasks::codearts_catalog::resolve(model).map(|(_, id)| id);
-    let trae_final = if buddy_hit.is_none() {
-        if in_trae(model) {
-            // 整名命中：真模型名透传，不做任何后缀剥离
-            (model.to_string(), None, false)
-        } else if qoder_hit.is_some() || codearts_hit.is_some() {
+        .and_then(|entry| entry.get("id").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            let list = qoder_upstream::list();
+            find_date_variant(&list, model, |m| {
+                m.get("id").and_then(Value::as_str).unwrap_or("")
+            })
+            .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+        });
+    // ③⁻ CodeArts 源判定：目录 canonical 命中（精确优先，未命中时尝试同族日期标签兜底）
+    let codearts_hit = crate::tasks::codearts_catalog::resolve(model)
+        .map(|(_, id)| id)
+        .or_else(|| {
+            let list = crate::tasks::codearts_catalog::list_models();
+            find_date_variant(&list, model, |m| {
+                m.get("id").and_then(Value::as_str).unwrap_or("")
+            })
+            .and_then(|m| m.get("id").and_then(Value::as_str).map(str::to_string))
+        });
+    let trae_final = if in_trae(model) {
+        // 整名命中：真模型名透传，不做任何后缀剥离
+        (model.to_string(), None, false)
+    } else if let Some(m) = find_date_variant(&trae_list, model, |m| m.id.as_str()) {
+        // 同族日期变体兜底（跨池均按各自真实模型名参与调度，精确优先）
+        (m.id.clone(), None, false)
+    } else if buddy_hit.is_none() {
+        if qoder_hit.is_some() || codearts_hit.is_some() {
             // Qoder / CodeArts 目录命中且整名未命中 Trae 列表：跳过后缀剥离，整名保留
             // （剥离只服务 WB/Trae 侧机制，此处剥离会把其专属模型改写为
             // 基名误路由 Trae）
@@ -1398,6 +1521,16 @@ pub fn resolve_target(
                 &format!(
                     "dispatch downgrade served: requested={} served={} pool={} reason={}",
                     model, win_model, pool.as_str(), downgrade_reason
+                ),
+            );
+        } else if canonical_id(&win_model) != canonical_id(model)
+            && base_model_key(&win_model) == base_model_key(model)
+        {
+            crate::fs_utils::app_log(
+                &state.data_dir,
+                &format!(
+                    "dispatch date-alias: requested={} served={} pool={}",
+                    model, win_model, pool.as_str()
                 ),
             );
         }
@@ -4458,5 +4591,77 @@ mod tests {
             r.model, "hy3",
             "国际档开启 + 双收录 → 降级候选限 CN∩Intl 交集最低价（hy4-preview 非 Intl 收录被排除）"
         );
+    }
+
+    #[test]
+    fn date_suffix_parsing_and_variant_matching() {
+        assert_eq!(
+            split_date_suffix("deepseek-v4.1-flash-1017"),
+            Some(("deepseek-v4.1-flash", "00001017".to_string()))
+        );
+        assert_eq!(
+            split_date_suffix("claude-3.5-sonnet-20241022"),
+            Some(("claude-3.5-sonnet", "20241022".to_string()))
+        );
+        assert_eq!(
+            split_date_suffix("gpt-4.1-2025-04-14"),
+            Some(("gpt-4.1", "20250414".to_string()))
+        );
+        // 非日期后缀不得误剥离
+        assert_eq!(split_date_suffix("glm-5.3-flash"), None);
+        assert_eq!(split_date_suffix("kimi-k3-1"), None);
+        assert_eq!(split_date_suffix("deepseek-v4.1-flash-1429"), None);
+        assert_eq!(split_date_suffix("deepseek-v4.1-flash-1429-snapshot"), None);
+        assert_eq!(split_date_suffix("模型-1017"), Some(("模型", "00001017".to_string())));
+
+        let list = vec!["deepseek-v4.1-flash-0901", "deepseek-v4.1-flash-1017"];
+        assert_eq!(
+            find_date_variant(&list, "deepseek-v4.1-flash", |s| s),
+            Some(&"deepseek-v4.1-flash-1017")
+        );
+        let with_base = vec!["deepseek-v4.1-flash-1017", "deepseek-v4.1-flash"];
+        assert_eq!(
+            find_date_variant(&with_base, "deepseek-v4.1-flash-0901", |s| s),
+            Some(&"deepseek-v4.1-flash")
+        );
+        assert_eq!(find_date_variant(&with_base, "glm-5.3", |s| s), None);
+    }
+
+    #[test]
+    fn resolve_target_matches_date_variants_across_pools() {
+        // 请求带日期后缀：Buddy(glm-5.3) 与 Trae(glm-5.3) 均按各自无后缀真实模型名命中
+        let f = fixture(&["glm-5.3", "deepseek-v4.1-flash"], Some(&["glm-5.3"]), Some(&policy_default()));
+        f.seed_healthy(false);
+        let r = resolve_target(&f.state, "glm-5.3-1017", &json!({}), None, false)
+            .expect("带日期后缀请求应兜底命中 Buddy 无后缀模型");
+        assert_eq!(r.pool, TargetPool::Buddy);
+        assert_eq!(r.model, "glm-5.3");
+
+        // 请求 deepseek-v4.1-flash-1017：Trae 仅无后缀版本 → 命中并返回真实模型名
+        let f2 = fixture(&["deepseek-v4.1-flash"], None, Some(&policy_default()));
+        f2.seed_healthy(true);
+        let r2 = resolve_target(&f2.state, "deepseek-v4.1-flash-1017", &json!({}), None, false)
+            .expect("带日期后缀请求应兜底命中 Trae 无后缀模型");
+        assert_eq!(r2.pool, TargetPool::Trae);
+        assert_eq!(r2.model, "deepseek-v4.1-flash");
+
+        // 请求无日期名 deepseek-v4.1-flash：Trae 仅带日期版本 → 兜底命中并透传真实带日期 ID
+        let f3 = fixture(&["deepseek-v4.1-flash-1017"], None, Some(&policy_default()));
+        f3.seed_healthy(true);
+        let r3 = resolve_target(&f3.state, "deepseek-v4.1-flash", &json!({}), None, false)
+            .expect("无日期请求应兜底命中 Trae 日期后缀模型");
+        assert_eq!(r3.pool, TargetPool::Trae);
+        assert_eq!(r3.model, "deepseek-v4.1-flash-1017");
+
+        // 同池同时存在精确名与日期版 → 精确名优先
+        let f4 = fixture(
+            &["deepseek-v4.1-flash", "deepseek-v4.1-flash-1017"],
+            None,
+            Some(&policy_default()),
+        );
+        f4.seed_healthy(true);
+        let r4 = resolve_target(&f4.state, "deepseek-v4.1-flash-1017", &json!({}), None, false)
+            .expect("精确名应直接命中");
+        assert_eq!(r4.model, "deepseek-v4.1-flash-1017");
     }
 }

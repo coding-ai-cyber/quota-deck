@@ -660,7 +660,7 @@ pub struct ApiPoolFile {
     /// Qoder 国际版（qoder-global）独立池上游开关：默认 false（显式开启制）
     #[serde(default)]
     pub qoder_global_enabled: bool,
-    /// Qoder 国际版池入池白名单（qoder-global: 账号 id）：空 = fail-open 全量国际账号入池
+    /// Qoder 国际版池入池白名单（qg- 账号 id）：空 = fail-open 全量国际账号入池
     #[serde(default)]
     pub qoder_global_enabled_uids: Vec<String>,
     /// Qoder 池慢请求竞速对冲阈值毫秒（F-80-余 v2，同 wb_hedge_threshold_ms）：

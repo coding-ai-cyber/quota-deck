@@ -1428,14 +1428,14 @@ pub fn account_id_of(token: &str) -> String {
     account_id_of_region(token, QoderRegion::Cn)
 }
 
-/// 按区域生成稳定账号 id：CN 保持 `qd-<12hex>`，Global 为 `qoder-global:<12hex>`。
+/// 按区域生成稳定账号 id：CN 保持 `qd-<12hex>`，Global 为 `qg-<12hex>`（vault 键禁止含冒号）。
 pub fn account_id_of_region(token: &str, region: QoderRegion) -> String {
     let mut h = Sha256::new();
     h.update(token.as_bytes());
     let digest = h.finalize();
     let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
     match region {
-        QoderRegion::Global => format!("qoder-global:{}", &hex[..12]),
+        QoderRegion::Global => format!("qg-{}", &hex[..12]),
         QoderRegion::Cn => format!("qd-{}", &hex[..12]),
     }
 }
@@ -2315,7 +2315,9 @@ mod tests {
         assert_eq!(refresh_endpoint_for_region("jrt-123", QoderRegion::Global), "/api/v1/jobToken/refresh");
         assert_eq!(refresh_endpoint_for_region("rt-123", QoderRegion::Global), "/api/v1/jobToken/refresh");
         assert_eq!(refresh_endpoint_for_region("rt-123", QoderRegion::Cn), "/api/v1/deviceToken/refresh");
-        assert!(account_id_of_region("tok", QoderRegion::Global).starts_with("qoder-global:"));
+        let global_id = account_id_of_region("tok", QoderRegion::Global);
+        assert!(global_id.starts_with("qg-"));
+        assert!(!global_id.contains(':'));
         assert!(account_id_of_region("tok", QoderRegion::Cn).starts_with("qd-"));
         assert_eq!(creds_of(&serde_json::json!({"access_token": "x"})).region, QoderRegion::Cn);
         assert_eq!(creds_of(&serde_json::json!({"access_token": "x", "region": "global"})).region, QoderRegion::Global);
