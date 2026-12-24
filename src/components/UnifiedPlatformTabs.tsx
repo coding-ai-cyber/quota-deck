@@ -32,9 +32,9 @@ export interface PlatformTabMeta {
 export const PLATFORM_TABS: PlatformTabMeta[] = [
   { key: 'trae', label: 'Trae', appKey: 'trae', endpoint: '内置池', color: '#6366f1' },
   { key: 'buddy', label: 'Buddy 国内', appKey: 'buddy', endpoint: 'WorkBuddy CN', color: '#10b981' },
+  { key: 'buddy-ai', label: 'Buddy 国际', appKey: 'buddy-ai', endpoint: 'workbuddy.ai', color: '#f59e0b' },
   { key: 'qoder-cn', label: 'Qoder 国内', appKey: 'qoder', endpoint: 'qoder.com.cn', color: '#0ea5e9', region: 'cn' },
   { key: 'qoder-global', label: 'Qoder 国际', appKey: 'qoder', endpoint: 'qoder.com / *.qoder.sh', color: '#8b5cf6', region: 'global' },
-  { key: 'buddy-ai', label: 'Buddy 国际', appKey: 'buddy-ai', endpoint: 'workbuddy.ai', color: '#f59e0b' },
   { key: 'codearts', label: 'CodeArts', appKey: 'codearts', endpoint: '华为云码道', color: '#ec4899' },
 ];
 

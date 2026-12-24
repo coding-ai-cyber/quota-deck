@@ -41,9 +41,9 @@ const UNIFIED_NAV: { key: UnifiedSection; label: string; icon: typeof Users }[] 
 export const APP_TABS: { key: AppKey; label: string; icon: typeof Users; disabled?: boolean; title?: string }[] = [
   { key: 'trae', label: 'Trae', icon: Sparkles },
   { key: 'buddy', label: 'Buddy', icon: Bot, title: 'WorkBuddy / CodeBuddy' },
+  { key: 'buddy-ai', label: 'BuddyAI', icon: Globe, title: 'Buddy 国际版（buddy-ai 独立池）' },
   { key: 'qoder', label: 'Qoder', icon: Boxes, title: 'Qoder（国内 / 国际）' },
   { key: 'codearts', label: 'CodeArts', icon: Code2, title: '华为云码道（国内站）' },
-  { key: 'buddy-ai', label: 'BuddyAI', icon: Globe, title: 'Buddy 国际版（buddy-ai 独立池）' },
 ];
 export const APP_KEYS = APP_TABS.map((t) => t.key);
 
