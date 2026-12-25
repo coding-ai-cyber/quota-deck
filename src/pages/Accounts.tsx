@@ -7,7 +7,9 @@ import {
   Globe,
   HelpCircle,
   Loader2,
+  PauseCircle,
   Pencil,
+  PlayCircle,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -106,13 +108,37 @@ export default function Accounts() {
   // 行内操作互斥（审查 F3.5，对齐 Buddy 版 rowOp）：解除冷却/刷新 JWT 期间禁重复触发
   const [rowOpUid, setRowOpUid] = useState<string | null>(null);
   const [testingUid, setTestingUid] = useState<string | null>(null);
+  const [pausingUid, setPausingUid] = useState<string | null>(null);
   // 分选操作：null 表示全部账号，非空表示仅导出勾选账号
   const [exportIds, setExportIds] = useState<string[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [batchDeleteOpen, setBatchDeleteOpen] = useState(false);
   const [batchBusy, setBatchBusy] = useState(false);
 
+  const handleTogglePause = async (a: AccountView) => {
+    const nextPaused = !a.paused;
+    setPausingUid(a.user_id);
+    try {
+      await api.accounts.setPaused(a.user_id, nextPaused);
+      toast(
+        'success',
+        nextPaused
+          ? `已暂停「${a.name || a.user_id}」调度（仍保持签到与续期）`
+          : `已恢复「${a.name || a.user_id}」调度`,
+      );
+      await refreshAccounts();
+    } catch (err) {
+      toast('error', `操作失败：${String(err)}`);
+    } finally {
+      setPausingUid(null);
+    }
+  };
+
   const handleTestAccount = async (a: AccountView) => {
+    if (a.paused) {
+      toast('error', '该账号已暂停调度，请先点击「恢复调度」后再测试');
+      return;
+    }
     setTestingUid(a.user_id);
     try {
       const list = await api.apiServer.unifiedModels(false).catch(() => []);
@@ -620,6 +646,14 @@ export default function Accounts() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <span className="font-medium">{a.name}</span>
+                        {a.paused && (
+                          <Badge
+                            tone="amber"
+                            title="已手动暂停网关调度（不会分配模型请求，仍保持每日签到与 JWT 续期）"
+                          >
+                            已暂停
+                          </Badge>
+                        )}
                         <PayIdentityBadge
                           identity={a.pay_identity}
                           expire={a.membership_expire}
@@ -700,10 +734,32 @@ export default function Accounts() {
                         <button
                           title={testingUid === a.user_id ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
                           onClick={() => void handleTestAccount(a)}
-                          disabled={testingUid !== null || rowOpUid !== null}
+                          disabled={testingUid !== null || rowOpUid !== null || pausingUid === a.user_id}
                           className="btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 disabled:cursor-not-allowed disabled:opacity-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10"
                         >
                           {testingUid === a.user_id ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
+                        </button>
+                        <button
+                          title={
+                            a.paused
+                              ? '恢复该账号参与网关调度'
+                              : '暂停该账号参与网关调度（不影响签到与续期）'
+                          }
+                          onClick={() => void handleTogglePause(a)}
+                          disabled={pausingUid === a.user_id || rowOpUid !== null}
+                          className={`btn-ghost !p-2 disabled:cursor-not-allowed disabled:opacity-50 ${
+                            a.paused
+                              ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
+                              : 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                          }`}
+                        >
+                          {pausingUid === a.user_id ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : a.paused ? (
+                            <PlayCircle size={14} />
+                          ) : (
+                            <PauseCircle size={14} />
+                          )}
                         </button>
                         <button title="编辑账号" onClick={() => setEditTarget(a)} className="btn-ghost !p-2">
                           <Pencil size={14} />

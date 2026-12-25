@@ -409,6 +409,7 @@ pub fn accounts_import(
             refresh_token_fails: 0,
             refresh_token_invalid: false,
             auth_saved_at: Some(fs_utils::now_iso()),
+            paused: false,
         });
         report.added += 1;
     }
@@ -616,6 +617,7 @@ pub fn account_add_manual(
         refresh_token_fails: 0,
         refresh_token_invalid: false,
         auth_saved_at: Some(fs_utils::now_iso()),
+        paused: false,
     });
     crate::vault::save_accounts(state, &mut accounts)?;
     if let Some(g) = group_id {
@@ -774,6 +776,28 @@ pub fn account_update(
     if jwt_updated {
         crate::api_server::runtime::reload_pools_after_change(state);
     }
+    Ok(())
+}
+
+/// 手动暂停/恢复单个 Trae 账号参与网关调度（不影响签到、续期与积分同步）。
+pub fn account_set_paused(
+    state: &AppState,
+    user_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    let mut accounts = crate::vault::load_accounts(state);
+    let a = accounts
+        .accounts
+        .iter_mut()
+        .find(|a| a.user_id.as_deref() == Some(user_id.as_str()))
+        .ok_or("账号不存在")?;
+    if a.paused == paused {
+        return Ok(());
+    }
+    a.paused = paused;
+    a.updated_at = Some(fs_utils::now_iso());
+    crate::vault::save_accounts(state, &mut accounts)?;
+    crate::api_server::runtime::reload_pools_after_change(state);
     Ok(())
 }
 
@@ -2322,6 +2346,7 @@ pub fn build_account_views(state: &AppState) -> Vec<AccountView> {
             // 共享标签（account_tags 表联表填充，不落账号持久化结构，D3）
             tags: tag_map.get(&uid).cloned().unwrap_or_default(),
             credits_fetched_at,
+            paused: a.paused,
         });
     }
     out
@@ -2678,6 +2703,7 @@ mod tests {
             refresh_token_fails: 0,
             refresh_token_invalid: false,
             auth_saved_at: None,
+            paused: false,
         };
         let mut f = AccountsFile {
             accounts: vec![mk("a1", "u1"), mk("a2", "u2"), mk("a3", "u3")],

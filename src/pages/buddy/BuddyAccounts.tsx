@@ -10,6 +10,8 @@ import {
   KeyRound,
   Copy,
   Pencil,
+  PauseCircle,
+  PlayCircle,
   Trash2,
   Loader2,
   Coins,
@@ -124,8 +126,9 @@ export default function BuddyAccounts() {
   const [oauthStage, setOauthStage] = useState('');
   const [oauthMessage, setOauthMessage] = useState('');
   const [oauthAuthUrl, setOauthAuthUrl] = useState<string | null>(null);
-  // 行内异步操作互斥（凭证续期 / 重新启用 / 单账号测试）：执行期间该行异步按钮禁用 + spinner
-  const [rowOp, setRowOp] = useState<{ id: string; kind: 'refresh' | 'reenable' | 'test' } | null>(null);
+  const [reloginLabel, setReloginLabel] = useState<string | null>(null);
+  // 行内异步操作互斥（凭证续期 / 重新启用 / 单账号测试 / 手动暂停）：执行期间该行异步按钮禁用 + spinner
+  const [rowOp, setRowOp] = useState<{ id: string; kind: 'refresh' | 'reenable' | 'test' | 'pause' } | null>(null);
   // 各弹框确认按钮 pending 态（防连点重复触发）
   const [confirmImportBusy, setConfirmImportBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
@@ -334,7 +337,8 @@ export default function BuddyAccounts() {
   }, [oauthOpen, oauthBusy]);
 
   // 发起 OAuth 扫码（服务端轮询 + 前端自动打开登录页 + 自动入池）
-  const startOauth = async () => {
+  const startOauth = async (target?: WorkBuddyAccountView) => {
+    setReloginLabel(target ? target.nickname || target.phone_masked || target.id : null);
     setOauthBusy(true);
     setOauthStage('init');
     setOauthMessage('正在发起扫码登录…');
@@ -597,8 +601,32 @@ export default function BuddyAccounts() {
     }
   };
 
+  const handleTogglePause = async (a: WorkBuddyAccountView) => {
+    if (!a.id) return;
+    const nextPaused = !a.paused;
+    setRowOp({ id: a.id, kind: 'pause' });
+    try {
+      await api.workbuddy.accountSetPaused(a.id, nextPaused);
+      pushToast(
+        'success',
+        nextPaused
+          ? `已暂停「${a.nickname || a.phone_masked || a.id}」调度（仍保持签到与续期）`
+          : `已恢复「${a.nickname || a.phone_masked || a.id}」调度`,
+      );
+      await refresh();
+    } catch (err) {
+      pushToast('error', `操作失败：${String(err)}`);
+    } finally {
+      setRowOp(null);
+    }
+  };
+
   const handleTestAccount = async (a: WorkBuddyAccountView) => {
     if (!a.id) return;
+    if (a.paused) {
+      pushToast('error', '该账号已暂停调度，请先点击「恢复调度」后再测试');
+      return;
+    }
     setRowOp({ id: a.id, kind: 'test' });
     try {
       const list = await api.apiServer.unifiedModels(false).catch(() => []);
@@ -804,6 +832,14 @@ export default function BuddyAccounts() {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1.5">
                         <span className="font-medium">{a.nickname || a.phone_masked || a.id}</span>
+                        {a.paused && (
+                          <Badge
+                            tone="amber"
+                            title="已手动暂停网关调度（不会分配模型请求，仍保持每日签到与凭证续期）"
+                          >
+                            已暂停
+                          </Badge>
+                        )}
                         {a.is_current && <Badge tone="green">当前</Badge>}
                         {a.needs_relogin && (
                           <span title={a.relogin_reason} className="text-rose-500">
@@ -959,6 +995,47 @@ export default function BuddyAccounts() {
                         >
                           {rowOpKind === 'test' ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
                         </button>
+                        <button
+                          title={
+                            a.paused
+                              ? '恢复该账号参与网关调度'
+                              : '暂停该账号参与网关调度（不影响签到与续期）'
+                          }
+                          onClick={() => void handleTogglePause(a)}
+                          disabled={rowOpKind != null}
+                          className={`btn-ghost !p-2 ${
+                            a.paused
+                              ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
+                              : 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                          } ${rowOpKind != null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        >
+                          {rowOpKind === 'pause' ? (
+                            <Loader2 size={14} className="animate-spin" />
+                          ) : a.paused ? (
+                            <PlayCircle size={14} />
+                          ) : (
+                            <PauseCircle size={14} />
+                          )}
+                        </button>
+                        {(() => {
+                          const diag = a.id ? poolDiag.get(a.id) : undefined;
+                          const needRelogin =
+                            a.needs_relogin ||
+                            !a.has_credential ||
+                            diag?.disabled === true ||
+                            Boolean(diag?.reason?.includes('refresh_token_invalid'));
+                          if (!needRelogin) return null;
+                          return (
+                            <button
+                              title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证，自动恢复可用状态）"
+                              onClick={() => void startOauth(a)}
+                              disabled={oauthBusy || rowOpKind != null}
+                              className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOpKind != null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                            >
+                              <Globe size={14} />
+                            </button>
+                          );
+                        })()}
                         <button
                           title={rowOpKind === 'refresh' ? '凭证续期中…' : '凭证续期（refreshToken 换新 accessToken）'}
                           onClick={() => void handleRefreshToken(a)}
@@ -1151,10 +1228,18 @@ export default function BuddyAccounts() {
       {/* OAuth 扫码弹框（F-50：后端全流程，事件驱动进度展示） */}
       <Modal
         open={oauthOpen}
-        onClose={() => setOauthOpen(false)}
-        title="OAuth 登录"
+        onClose={() => {
+          setOauthOpen(false);
+          if (!oauthBusy) setReloginLabel(null);
+        }}
+        title={reloginLabel ? '重新 OAuth 授权登录' : 'OAuth 登录'}
       >
         <div className="space-y-3 text-sm">
+          {reloginLabel && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+              正在为「<span className="font-semibold">{reloginLabel}</span>」重新授权，请使用该账号完成登录以覆盖更新凭证（保留原分组与标签）。
+            </div>
+          )}
           <div className="flex items-center gap-2">
             {oauthStage === 'success' ? (
               <Badge tone="green">完成</Badge>

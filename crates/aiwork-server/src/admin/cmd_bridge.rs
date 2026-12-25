@@ -143,6 +143,11 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let jwt = opt_arg(&args, "jwt")?;
             accounts::account_update(state, user_id, name_, jwt).and_then(to_json)
         }
+        "account_set_paused" => {
+            let user_id = arg(&args, "user_id")?;
+            let paused: bool = arg(&args, "paused")?;
+            accounts::account_set_paused(state, user_id, paused).and_then(to_json)
+        }
         "account_get_jwt" => {
             let user_id = arg(&args, "user_id")?;
             accounts::account_get_jwt(state, user_id).and_then(to_json)
@@ -673,6 +678,11 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let proxy_url = opt_arg(&args, "proxy_url")?;
             workbuddy::workbuddy_account_save(state, user_id, name_, note, proxy_url)
                 .and_then(to_json)
+        }
+        "workbuddy_account_set_paused" => {
+            let user_id = arg(&args, "user_id")?;
+            let paused: bool = arg(&args, "paused")?;
+            workbuddy::workbuddy_account_set_paused(state, user_id, paused).and_then(to_json)
         }
         "workbuddy_account_move" => {
             let user_id = arg(&args, "user_id")?;

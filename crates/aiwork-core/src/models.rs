@@ -59,6 +59,9 @@ pub struct AccountView {
     /// Trae 节点可用账号恒显示「快照未知」）（移植 main 73522870）
     #[serde(default)]
     pub credits_fetched_at: Option<i64>,
+    /// 手动暂停参与网关模型调度（true 时跳过取号，不影响每日签到、刷新与积分同步）
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -90,6 +93,9 @@ pub struct RawAccount {
     /// 凭证最近一次落盘时间（OAuth 登录/导入/刷新成功时更新，仅展示用途）
     #[serde(default)]
     pub auth_saved_at: Option<String>,
+    /// 手动暂停参与网关模型调度（true 时跳过取号，不影响每日签到、续期与积分同步）
+    #[serde(default)]
+    pub paused: bool,
 }
 
 #[derive(Serialize, Deserialize, Default)]

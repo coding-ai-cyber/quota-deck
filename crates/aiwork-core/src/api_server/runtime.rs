@@ -971,10 +971,15 @@ pub fn apply_pool_snapshot(
         Some(set) => accounts
             .accounts
             .iter()
-            .filter(|a| a.user_id.as_deref().map(|u| set.contains(u)).unwrap_or(false))
+            .filter(|a| !a.paused && a.user_id.as_deref().map(|u| set.contains(u)).unwrap_or(false))
             .cloned()
             .collect(),
-        None => accounts.accounts.clone(),
+        None => accounts
+            .accounts
+            .iter()
+            .filter(|a| !a.paused)
+            .cloned()
+            .collect(),
     };
     pool.sync_from_accounts(
         &trae_accounts,
@@ -1213,6 +1218,8 @@ struct WbAcctLite {
     #[serde(default)]
     disabled: bool,
     #[serde(default)]
+    paused: bool,
+    #[serde(default)]
     group_id: String,
     #[serde(default)]
     credits_balance: Option<f64>,
@@ -1246,7 +1253,7 @@ pub fn wb_upstream_accounts(state: &AppState) -> Vec<WbSyncAccount> {
         .unwrap_or_default();
     let mut out = Vec::new();
     for a in &pool.accounts {
-        if a.disabled {
+        if a.disabled || a.paused {
             continue;
         }
         let rec = tokens.get(&a.id).cloned().unwrap_or_default();
@@ -1473,6 +1480,90 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].uid, "qd-active");
+    }
+
+    #[test]
+    fn paused_wb_account_excluded_from_upstream_pool() {
+        let dir = std::env::temp_dir().join(format!(
+            "twa_wb_paused_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let state = AppState::with_data_dir(dir.clone());
+        let db = store::db(&dir);
+        let pool_doc = serde_json::json!({
+            "accounts": [
+                {"id": "wb-active", "nickname": "active", "paused": false},
+                {"id": "wb-paused", "nickname": "paused", "paused": true}
+            ]
+        });
+        store::docs::wb_pool_save(&db, &pool_doc).unwrap();
+        let tok_doc = serde_json::json!({
+            "version": 1,
+            "tokens": {
+                "wb-active": {"access_token": "tok-a"},
+                "wb-paused": {"access_token": "tok-p"}
+            }
+        });
+        store::docs::wb_token_store_save(&db, &tok_doc).unwrap();
+        let got = wb_upstream_accounts(&state);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].uid, "wb-active");
+    }
+
+    #[test]
+    fn paused_trae_account_excluded_from_apply_pool_snapshot() {
+        let _vault_guard = crate::vault::vault_test_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "twa_trae_paused_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = std::fs::create_dir_all(dir.join("data"));
+        let state = AppState::with_data_dir(dir.clone());
+        let mut f = crate::models::AccountsFile {
+            accounts: vec![
+                crate::models::RawAccount {
+                    name: "active".into(),
+                    user_id: Some("u-active".into()),
+                    jwt: "tok-a".into(),
+                    paused: false,
+                    ..Default::default()
+                },
+                crate::models::RawAccount {
+                    name: "paused".into(),
+                    user_id: Some("u-paused".into()),
+                    jwt: "tok-p".into(),
+                    paused: true,
+                    ..Default::default()
+                },
+            ],
+        };
+        crate::vault::save_accounts(&state, &mut f).unwrap();
+        let pf = ApiPoolFile {
+            enabled_uids: vec!["u-active".into(), "u-paused".into()],
+            ..Default::default()
+        };
+        store::db(&dir).kv_set("api_pool", &pf).unwrap();
+        let pool = ApiPool::new();
+        let wb_pool = ApiPool::new();
+        let qoder_pool = ApiPool::new();
+        let buddy_ai_pool = ApiPool::new();
+        let codearts_pool = ApiPool::new();
+        let (trae_n, _, _, _, _) =
+            apply_pool_snapshot(&state, &pool, &wb_pool, &qoder_pool, &buddy_ai_pool, &codearts_pool)
+                .unwrap();
+        let uids: Vec<String> = pool.status_list().into_iter().map(|s| s.uid).collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(trae_n, 1);
+        assert_eq!(uids, vec!["u-active".to_string()]);
     }
 
     // ── merge_pool_expire_times（issue #28：调度到期 = 通用口径）────────────

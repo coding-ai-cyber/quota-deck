@@ -77,6 +77,9 @@ pub struct WorkBuddyAccount {
     /// 花名册与网关取号（serde default 兼容旧池 JSON；国内页暂不消费该字段）
     #[serde(default)]
     pub disabled: bool,
+    /// 手动暂停参与网关模型调度（true 时跳过取号，不影响每日签到、成长任务与积分同步）
+    #[serde(default)]
+    pub paused: bool,
     /// 余额缓存（credits_fetch 成功后回写，供列表/概述展示）
     #[serde(default)]
     pub credits_balance: Option<f64>,

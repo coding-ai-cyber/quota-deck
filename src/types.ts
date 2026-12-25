@@ -96,6 +96,8 @@ export interface AccountView {
   refresh_token_invalid?: boolean;
   /** 凭证最近一次落盘时间（OAuth 登录/导入/刷新成功时更新，F-78 批次 3 收尾） */
   auth_saved_at?: string | null;
+  /** 手动暂停参与网关调度（不影响签到与续期） */
+  paused?: boolean;
 }
 
 // ---- F-08 双应用账号自动发现 ----
@@ -1047,6 +1049,8 @@ export interface WorkBuddyAccountView {
   auth_saved_at: number | null;
   needs_relogin: boolean;
   relogin_reason: string;
+  /** 手动暂停参与网关调度（不影响签到与续期） */
+  paused?: boolean;
   group_id: string;
   note: string;
   /** 账号级独立出口代理（P4 防风控；null = 直连） */

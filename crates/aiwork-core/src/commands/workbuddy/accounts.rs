@@ -29,6 +29,7 @@ pub struct WorkBuddyAccountView {
     pub auth_saved_at: Option<i64>,
     pub needs_relogin: bool,
     pub relogin_reason: String,
+    pub paused: bool,
     pub group_id: String,
     pub note: String,
     /// 账号级独立出口代理（P4 防风控；None/空 = 直连）
@@ -119,6 +120,7 @@ fn accounts_list_inner(state: &AppState) -> Result<Vec<WorkBuddyAccountView>, St
                 auth_saved_at: a.auth_saved_at,
                 needs_relogin: a.needs_relogin,
                 relogin_reason: a.relogin_reason.clone(),
+                paused: a.paused,
                 group_id: a.group_id.clone(),
                 note: a.note.clone(),
                 proxy_url: a.proxy_url.clone(),
@@ -179,6 +181,34 @@ pub fn workbuddy_account_save(
         }
     }
     save_pool(state, &pool)
+}
+
+/// 手动暂停/恢复单个 WorkBuddy 账号参与网关调度（不影响签到、续期与积分同步）。
+pub fn workbuddy_account_set_paused(
+    state: &AppState,
+    user_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    let changed = {
+        let _guard = state.wb_pool_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = load_pool(state);
+        let acct = pool
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == user_id)
+            .ok_or_else(|| format!("账号不存在: {user_id}"))?;
+        if acct.paused == paused {
+            false
+        } else {
+            acct.paused = paused;
+            save_pool(state, &pool)?;
+            true
+        }
+    };
+    if changed {
+        crate::api_server::runtime::reload_pools_after_change(state);
+    }
+    Ok(())
 }
 
 pub fn workbuddy_account_remove(state: &AppState, user_id: String, delete_snapshot: Option<bool>) -> Result<(), String> {

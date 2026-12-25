@@ -2495,6 +2495,7 @@ pub fn oauth_login(
             refresh_token_invalid: false,
             // 凭证最近落盘时间（F-78 批次 3 收尾，对齐 Buddy auth_saved_at）
             auth_saved_at: Some(fs_utils::now_iso()),
+            paused: false,
         });
         crate::vault::save_accounts(state, &mut accounts)?;
 

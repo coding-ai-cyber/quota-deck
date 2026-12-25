@@ -68,6 +68,7 @@ export default function BuddyAiAccounts() {
   const [oauthMessage, setOauthMessage] = useState('');
   const [oauthAuthUrl, setOauthAuthUrl] = useState<string | null>(null);
   const [oauthBusy, setOauthBusy] = useState(false);
+  const [reloginLabel, setReloginLabel] = useState<string | null>(null);
   // 编辑弹框（昵称/备注）
   const [editTarget, setEditTarget] = useState<BuddyAiAccountView | null>(null);
   const [editName, setEditName] = useState('');
@@ -194,8 +195,9 @@ export default function BuddyAiAccounts() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [oauthOpen]);
 
-  const startOauth = async () => {
+  const startOauth = async (target?: BuddyAiAccountView) => {
     if (oauthBusy) return;
+    setReloginLabel(target ? target.nickname || target.id : null);
     setOauthOpen(true);
     setOauthStage('init');
     setOauthMessage('正在请求登录 state…');
@@ -724,7 +726,17 @@ export default function BuddyAiAccounts() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-1">
-                      {/* 操作列：续期 → 编辑 → 删除（切换/保存登录态为桌面客户端快照语义，Docker 裁剪） */}
+                      {/* 操作列：重新授权(按需) → 续期 → 编辑 → 删除 */}
+                      {(a.needs_relogin || !a.has_credential) && (
+                        <button
+                          className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                          title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证）"
+                          disabled={oauthBusy || rowOp !== null}
+                          onClick={() => void startOauth(a)}
+                        >
+                          <Globe size={14} />
+                        </button>
+                      )}
                       <button
                         className={`btn-ghost !p-2 text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 ${rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
                         title="凭证续期（refreshToken 换新 accessToken）"
@@ -779,12 +791,20 @@ export default function BuddyAiAccounts() {
       <Modal
         open={oauthOpen}
         onClose={() => {
-          if (!oauthBusy) setOauthOpen(false);
+          if (!oauthBusy) {
+            setOauthOpen(false);
+            setReloginLabel(null);
+          }
         }}
-        title="Buddy 国际版扫码登录"
+        title={reloginLabel ? 'Buddy 国际版 · 重新授权登录' : 'Buddy 国际版扫码登录'}
         widthClass="max-w-md"
       >
         <div className="space-y-3 text-sm">
+          {reloginLabel && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+              正在为「<span className="font-semibold">{reloginLabel}</span>」重新授权，请使用该账号完成登录以覆盖更新凭证。
+            </div>
+          )}
           <div className="flex items-center gap-2">
             {oauthBusy ? <Loader2 size={15} className="animate-spin text-brand-500" /> : <Globe size={15} className="text-brand-500" />}
             <span className="font-medium">{oauthStage === 'done' ? '完成' : '进行中'}</span>

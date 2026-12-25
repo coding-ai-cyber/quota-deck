@@ -410,6 +410,8 @@ export const api = {
       invoke('account_delete', { userId, deleteProfile }),
     update: (userId: string, name?: string, jwt?: string) =>
       invoke('account_update', { userId, name, jwt }),
+    setPaused: (userId: string, paused: boolean) =>
+      invoke('account_set_paused', { userId, paused }),
     fetchRemainingCredits: (userId: string) =>
       invoke<number>('fetch_remaining_credits', { userId }),
     creditDetail: (userId: string) =>
@@ -1078,6 +1080,8 @@ export const api = {
       }),
     accountMove: (userId: string, groupId: string | null) =>
       invoke('workbuddy_account_move', { userId, groupId }),
+    accountSetPaused: (userId: string, paused: boolean) =>
+      invoke('workbuddy_account_set_paused', { userId, paused }),
     groups: {
       list: () => invoke<GroupView[]>('workbuddy_groups_list'),
       create: (name: string, color: string) =>

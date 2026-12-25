@@ -146,6 +146,7 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
   const [oauthCanceling, setOauthCanceling] = useState(false);
   const [oauthMsg, setOauthMsg] = useState('');
   const [oauthUrl, setOauthUrl] = useState<string | null>(null);
+  const [reloginLabel, setReloginLabel] = useState<string | null>(null);
   const [showOauth, setShowOauth] = useState(false);
   // 破坏性操作确认弹框（禁 window.confirm，红线）：移除账号
   const [confirmTarget, setConfirmTarget] = useState<QoderConfirm>(null);
@@ -421,7 +422,8 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [oauthRunning]);
 
-  const startOauth = async () => {
+  const startOauth = async (target?: QoderAccountView) => {
+    setReloginLabel(target ? target.nickname || target.id : null);
     setOauthRunning(true);
     setOauthCanceling(false);
     // 兼容模式（上次授权超时后自动切换）：授权 URL 不带 client_id（预案见 qoder_oauth.rs）
@@ -430,8 +432,10 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
     if (compat) pushToast('info', '本次 OAuth 使用兼容模式（不带 client_id），用于绕过授权页「参数无效」');
     setOauthUrl(null);
     setShowOauth(true);
+    const targetRegion: 'cn' | 'global' =
+      target?.region === 'global' || target?.region === 'cn' ? target.region : importRegion;
     try {
-      const url = await api.qoder.oauthLogin(compat, importRegion);
+      const url = await api.qoder.oauthLogin(compat, targetRegion);
       // Web 化：桌面版 open_in_browser 的等价实现——命令同步返回授权页链接，
       // 在点击手势的 transient activation 窗口内 window.open 才不被浏览器弹窗拦截；
       // 被拦截或新标签被屏蔽时，弹框内仍展示链接可手动打开（progress 事件兜底）
@@ -1010,6 +1014,16 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
                             <PauseCircle size={14} />
                           )}
                         </button>
+                        {(a.needs_relogin || !a.has_credential) && a.token_kind !== 'pat' && (
+                          <button
+                            className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthRunning ? 'opacity-40 cursor-not-allowed' : ''}`}
+                            title="重新 OAuth 授权登录（使用同一账号授权将原位覆盖更新凭证）"
+                            disabled={oauthRunning}
+                            onClick={() => void startOauth(a)}
+                          >
+                            <Globe size={14} />
+                          </button>
+                        )}
                         <button
                           className="btn-ghost !p-2 text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10"
                           title={renewingId === a.id ? '凭证续期中…' : '凭证续期（PAT 重换作业令牌 / refresh_token 换新 access_token）'}
@@ -1052,7 +1066,13 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
       </p>
 
       {/* OAuth 进度弹框（随时可关；运行中关闭自动取消后台轮询） */}
-      <Modal open={showOauth} onClose={closeOauthModal} title="Qoder OAuth 登录"
+      <Modal
+        open={showOauth}
+        onClose={() => {
+          closeOauthModal();
+          setReloginLabel(null);
+        }}
+        title={reloginLabel ? 'Qoder · 重新 OAuth 授权登录' : 'Qoder OAuth 登录'}
         footer={
           oauthRunning ? (
             <button className="btn-outline" onClick={closeOauthModal}>
@@ -1060,11 +1080,24 @@ export default function QoderAccounts({ region }: { region?: 'cn' | 'global' } =
               取消授权
             </button>
           ) : (
-            <button className="btn-outline" onClick={() => setShowOauth(false)}>关闭</button>
+            <button
+              className="btn-outline"
+              onClick={() => {
+                setShowOauth(false);
+                setReloginLabel(null);
+              }}
+            >
+              关闭
+            </button>
           )
         }
       >
         <div className="space-y-3">
+          {reloginLabel && (
+            <div className="rounded-lg border border-sky-200 bg-sky-50 px-3 py-2 text-xs text-sky-700 dark:border-sky-500/30 dark:bg-sky-500/10 dark:text-sky-300">
+              正在为「<span className="font-semibold">{reloginLabel}</span>」重新授权，请使用该账号完成登录以覆盖更新凭证。
+            </div>
+          )}
           <div className="flex items-center gap-2 text-sm">
             {oauthRunning ? (
               <Loader2 size={16} className="animate-spin text-violet-500" />
