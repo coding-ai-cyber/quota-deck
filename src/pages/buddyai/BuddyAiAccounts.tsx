@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   RefreshCw,
   Globe,
   KeyRound,
+  PauseCircle,
+  PlayCircle,
   Trash2,
   Loader2,
   Pencil,
@@ -225,6 +228,54 @@ export default function BuddyAiAccounts() {
       await refresh();
     } catch (err) {
       pushToast('error', `续期失败：${String(err).slice(0, 160)}`);
+    } finally {
+      setRowOp(null);
+    }
+  };
+
+  const doTogglePause = async (a: BuddyAiAccountView) => {
+    const nextPaused = !a.paused;
+    setRowOp(`pause:${a.id}`);
+    try {
+      await api.buddyai.accountSetPaused(a.id, nextPaused);
+      pushToast(
+        'success',
+        nextPaused
+          ? `已暂停「${a.nickname || a.id}」调度（仍保持签到与续期）`
+          : `已恢复「${a.nickname || a.id}」调度`,
+      );
+      await refresh();
+    } catch (err) {
+      pushToast('error', `操作失败：${String(err).slice(0, 160)}`);
+    } finally {
+      setRowOp(null);
+    }
+  };
+
+  const doTestAccount = async (a: BuddyAiAccountView) => {
+    if (a.paused) {
+      pushToast('error', '该账号已暂停调度，请先点击「恢复调度」后再测试');
+      return;
+    }
+    setRowOp(`test:${a.id}`);
+    try {
+      const list = await api.apiServer.unifiedModels(false).catch(() => []);
+      const ids = list
+        .filter((m) => m.sources.some((s) => s.pool === 'buddy-ai'))
+        .map((m) => m.id);
+      const preferred = ['deepseek-v4.1-flash', 'glm-5.3-flash', 'deepseek-v4-flash', 'gpt-5-mini'];
+      const model =
+        preferred.find((p) => ids.some((id) => id.toLowerCase() === p)) ??
+        ids[0] ??
+        'deepseek-v4.1-flash';
+      const res = await api.apiServer.modelProbe('buddy-ai', model, a.id);
+      if (res.ok) {
+        pushToast('success', `测试通过 (${res.ms}ms) [${res.model}]`);
+      } else {
+        pushToast('error', `测试失败 (${res.ms}ms)：${res.detail}`);
+      }
+    } catch (err) {
+      pushToast('error', `测试失败：${String(err).slice(0, 160)}`);
     } finally {
       setRowOp(null);
     }
@@ -647,6 +698,14 @@ export default function BuddyAiAccounts() {
                   <td className="px-4 py-3">
                     <div className="flex items-center gap-1">
                       <span className="font-medium">{a.nickname || a.id}</span>
+                      {a.paused && (
+                        <Badge
+                          tone="amber"
+                          title="已手动暂停网关调度（不会分配模型请求，仍保持每日签到与凭证续期）"
+                        >
+                          已暂停
+                        </Badge>
+                      )}
                       {/* 运行期限流/冷却（issue #178）：网关内存池状态，无则不渲染。
                           池条目以内部账号 id（wb-<hash>）为键——buddy_ai_upstream_accounts
                           的 uid=a.id，而非真实用户 uuid（View.uid），勿用 a.uid 联表 */}
@@ -731,7 +790,37 @@ export default function BuddyAiAccounts() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-1">
-                      {/* 操作列：重新授权(按需) → 续期 → 编辑 → 删除 */}
+                      {/* 操作列：测试 → 暂停/恢复 → 重新授权(按需) → 续期 → 编辑 → 删除 */}
+                      <button
+                        className={`btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10 ${rowOp !== null || !a.has_credential ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        title={rowOp === `test:${a.id}` ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
+                        disabled={rowOp !== null || !a.has_credential}
+                        onClick={() => void doTestAccount(a)}
+                      >
+                        {rowOp === `test:${a.id}` ? <Loader2 size={14} className="animate-spin" /> : <Activity size={14} />}
+                      </button>
+                      <button
+                        className={`btn-ghost !p-2 ${
+                          a.paused
+                            ? 'text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10'
+                            : 'text-slate-500 hover:bg-slate-100 dark:text-zinc-400 dark:hover:bg-zinc-800'
+                        } ${rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        title={
+                          a.paused
+                            ? '恢复该账号参与网关调度'
+                            : '暂停该账号参与网关调度（不影响签到与续期）'
+                        }
+                        disabled={rowOp !== null}
+                        onClick={() => void doTogglePause(a)}
+                      >
+                        {rowOp === `pause:${a.id}` ? (
+                          <Loader2 size={14} className="animate-spin" />
+                        ) : a.paused ? (
+                          <PlayCircle size={14} />
+                        ) : (
+                          <PauseCircle size={14} />
+                        )}
+                      </button>
                       {(a.needs_relogin || !a.has_credential) && (
                         <button
                           className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}

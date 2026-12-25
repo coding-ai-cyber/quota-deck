@@ -1001,6 +1001,9 @@ export const api = {
     /** 账号启停（停用即退出打卡花名册与网关取号） */
     accountToggle: (userId: string, disabled: boolean) =>
       invoke<void>('buddy_ai_account_toggle', { userId, disabled }),
+    /** 手动暂停/恢复参与网关调度（不影响签到与续期） */
+    accountSetPaused: (userId: string, paused: boolean) =>
+      invoke<void>('buddy_ai_account_set_paused', { userId, paused }),
     /** 官网请求流水（P9：get-user-request-usage 分页，credit/model/client/requestTime/inputTrunc） */
     requestUsage: (userId: string, days?: number, page?: number, pageSize?: number) =>
       invoke<{

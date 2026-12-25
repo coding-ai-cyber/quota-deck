@@ -236,8 +236,8 @@ pub(crate) fn buddy_ai_upstream_accounts(state: &AppState) -> Vec<crate::api_ser
         .unwrap_or_default();
     let mut out = Vec::new();
     for a in &pool.accounts {
-        if a.disabled {
-            continue; // P3 启停：停用账号不入网关池（不参与取号/调度）
+        if a.disabled || a.paused {
+            continue; // 停用/手动暂停账号不入网关池（paused 仅停调度，不影响签到与续期）
         }
         let rec = tokens.get(&a.id).cloned().unwrap_or_default();
         let token = as_str(fs_utils::dig(&rec, &["access_token"])).unwrap_or_default();
@@ -462,6 +462,7 @@ fn buddy_ai_account_view(a: &WorkBuddyAccount, rec: Option<&Value>, ctx: &BuddyA
         "needs_relogin": a.needs_relogin,
         "relogin_reason": a.relogin_reason,
         "disabled": a.disabled,
+        "paused": a.paused,
         "credits_packages": a.credits_packages,
         "credits_balance": a.credits_balance,
         "credits_expire_at": a.credits_expire_at,
@@ -1348,6 +1349,34 @@ pub fn buddy_ai_account_toggle(state: &AppState, user_id: String, disabled: bool
         crate::api_server::runtime::reload_pools_after_change(state);
     }
     result
+}
+
+/// 手动暂停/恢复单个 buddy-ai 国际账号参与网关调度（不影响每日签到、续期与积分同步）。
+pub fn buddy_ai_account_set_paused(
+    state: &AppState,
+    user_id: String,
+    paused: bool,
+) -> Result<(), String> {
+    let changed = {
+        let _guard = state.buddy_ai_pool_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut pool = load_buddy_pool(&state);
+        let acct = pool
+            .accounts
+            .iter_mut()
+            .find(|a| a.id == user_id)
+            .ok_or_else(|| format!("账号不存在: {user_id}"))?;
+        if acct.paused == paused {
+            false
+        } else {
+            acct.paused = paused;
+            save_buddy_pool(&state, &pool)?;
+            true
+        }
+    };
+    if changed {
+        crate::api_server::runtime::reload_pools_after_change(state);
+    }
+    Ok(())
 }
 
 /// buddy-ai 官网请求流水查询（P9 抓包解锁：/v2/billing/meter/get-user-request-usage
@@ -2433,5 +2462,24 @@ mod tests {
         assert_eq!(pool.accounts[0].access_token_expires_at, Some(1825551165));
         assert!(pool.accounts[0].id.starts_with("wb-"));
         let _ = std::fs::remove_dir_all(&st.data_dir);
+    }
+
+    #[test]
+    fn paused_buddy_ai_account_excluded_from_upstream_pool() {
+        let _vault_guard = crate::vault::vault_test_guard();
+        let st = tmp_state("paused");
+        let pool = WbPool {
+            accounts: vec![
+                WorkBuddyAccount { id: "wb-active".into(), nickname: "active".into(), paused: false, ..Default::default() },
+                WorkBuddyAccount { id: "wb-paused".into(), nickname: "paused".into(), paused: true, ..Default::default() },
+            ],
+        };
+        save_buddy_pool(&st, &pool).unwrap();
+        crate::tasks::wb_common::buddy_ai_token_store_upsert(&st.data_dir, "wb-active", &json!({"access_token": "tok-a"})).unwrap();
+        crate::tasks::wb_common::buddy_ai_token_store_upsert(&st.data_dir, "wb-paused", &json!({"access_token": "tok-p"})).unwrap();
+        let got = buddy_ai_upstream_accounts(&st);
+        let _ = std::fs::remove_dir_all(&st.data_dir);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].uid, "wb-active");
     }
 }

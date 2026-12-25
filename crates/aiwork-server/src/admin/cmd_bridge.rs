@@ -863,6 +863,11 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let disabled = arg(&args, "disabled")?;
             workbuddy::buddy_ai_account_toggle(state, user_id, disabled).and_then(to_json)
         }
+        "buddy_ai_account_set_paused" => {
+            let user_id = arg(&args, "user_id")?;
+            let paused: bool = arg(&args, "paused")?;
+            workbuddy::buddy_ai_account_set_paused(state, user_id, paused).and_then(to_json)
+        }
         "buddy_ai_credits_fetch" => workbuddy::buddy_ai_credits_fetch(state).and_then(to_json),
         "buddy_ai_credits_history" => {
             let days = opt_arg(&args, "days")?;

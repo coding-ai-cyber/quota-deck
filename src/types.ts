@@ -994,6 +994,8 @@ export interface BuddyAiAccountView {
   relogin_reason: string;
   /** 启停（P3）：true = 已停用——不参与打卡花名册与网关取号 */
   disabled: boolean;
+  /** 手动暂停参与网关调度（不影响每日签到与凭证续期） */
+  paused?: boolean;
   /** 积分包明细（P9：get-user-resource Accounts[] 分包解析；null = 未取数） */
   credits_packages: Array<{
     name: string;
