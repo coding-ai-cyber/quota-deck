@@ -919,6 +919,32 @@ pub fn buddy_ai_checkin_start(state: &AppState, emit: BuddyAiCheckinEmitter) -> 
     Ok(())
 }
 
+/// 从国际版控制台 `/console/account` 拉取账号昵称（OAuth ④ 步 `/v2/plugin/login/account`
+/// 拿不到昵称时的兜底，以及刷新积分时为空昵称账号自动回填）。
+pub(super) fn fetch_intl_console_nickname(agent: &ureq::Agent, token: &str) -> Option<String> {
+    let token = token.trim();
+    if token.is_empty() {
+        return None;
+    }
+    let resp = agent
+        .get("https://www.workbuddy.ai/console/account")
+        .set("Authorization", &format!("Bearer {token}"))
+        .set("Accept", "application/json, text/plain, */*")
+        .set("x-client-platform", "web")
+        .set("Origin", "https://www.workbuddy.ai")
+        .set("Referer", "https://www.workbuddy.ai/profile/account-settings")
+        .set(
+            "User-Agent",
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        )
+        .call()
+        .ok()?;
+    let body: Value = resp.into_json().ok()?;
+    as_str(fs_utils::dig(&body, &["nickname", "nickName", "name", "username"]))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
 /// buddy-ai 积分同步（阶段 3b Intl 化）：全池账号 get-user-resource（R-6 字段链
 /// TotalDosage）→ 回写池 credits 三键（buddy_ai_pool_lock 短临界区）→ 返回刷新后视图。
 /// 手动触发与调度器看板同步共用解析 fn（fetch_dosage_info）。
@@ -956,19 +982,29 @@ pub fn buddy_ai_credits_sync_impl(state: &AppState) -> Result<Vec<Value>, String
         };
         let base = crate::tasks::wb_common::region_activity_base(&intl_domain_or(as_str(fs_utils::dig(&rec, &["domain"]))));
         let snap = crate::tasks::buddy_ai_checkin::fetch_dosage_info(&agent, base, &token, &uid);
+        let fetched_nick = if a.nickname.trim().is_empty() {
+            fetch_intl_console_nickname(&agent, &token)
+        } else {
+            None
+        };
         // 解析诊断落日志（issue #179）：明细空/未知 Status 等异常形态留证
         if let Some(d) = snap.as_ref().and_then(|i| i.parse_diag.as_deref()) {
             fs_utils::app_log(&state.data_dir, &format!("buddy-ai: 积分解析诊断 {}: {d}", a.id));
         }
-        out.push((a.id.clone(), snap));
+        out.push((a.id.clone(), snap, fetched_nick));
     }
     // 短临界区回写快照三键
     {
         let _guard = state.buddy_ai_pool_lock.lock().unwrap_or_else(|e| e.into_inner());
         let mut pool = load_buddy_pool(state);
         let now = chrono::Utc::now().to_rfc3339();
-        for (id, snap) in &out {
+        for (id, snap, fetched_nick) in &out {
             if let Some(a) = pool.accounts.iter_mut().find(|a| &a.id == id) {
+                if a.nickname.trim().is_empty() {
+                    if let Some(nick) = fetched_nick {
+                        a.nickname = nick.clone();
+                    }
+                }
                 if let Some(info) = snap {
                     a.credits_balance = Some(info.total);
                     a.credits_fetched_at = Some(now.clone());
@@ -1006,7 +1042,7 @@ pub fn buddy_ai_credits_sync_impl(state: &AppState) -> Result<Vec<Value>, String
             .collect();
         let m: std::collections::HashMap<String, (f64, Option<i64>)> = out
             .iter()
-            .filter_map(|(id, snap)| {
+            .filter_map(|(id, snap, _)| {
                 let info = snap.as_ref()?;
                 let expire =
                     info.expire_secs.or_else(|| current.get(id).copied().flatten());
@@ -1022,7 +1058,7 @@ pub fn buddy_ai_credits_sync_impl(state: &AppState) -> Result<Vec<Value>, String
         &format!(
             "buddy-ai: 积分同步完成——{} 账号，{} 成功取数",
             out.len(),
-            out.iter().filter(|(_, s)| s.is_some()).count()
+            out.iter().filter(|(_, s, _)| s.is_some()).count()
         ),
     );
     // 返回刷新后的账号视图（前端直接替换列表，免二次拉取）
@@ -2066,12 +2102,70 @@ pub fn buddy_ai_accounts_import(
     let mut added = 0usize;
     let mut skipped = 0usize;
     let mut invalid = 0usize;
-    let mut new_accounts: Vec<WorkBuddyAccount> = Vec::new();
+    let mut new_accounts: Vec<(WorkBuddyAccount, Option<Value>)> = Vec::new();
     for row in arr {
-        match serde_json::from_value::<WorkBuddyAccount>(row.clone()) {
-            Ok(a) => new_accounts.push(a),
-            Err(_) => invalid += 1,
+        // 拒绝显式国内区条目混入国际池（如 workbuddy2api-hub 导出的 realm=cn / workbuddy.cn）
+        let realm = row.get("realm").and_then(Value::as_str).unwrap_or("");
+        let row_domain = row.get("domain").and_then(Value::as_str).unwrap_or("");
+        let is_explicit_cn = realm.eq_ignore_ascii_case("cn")
+            || (!row_domain.is_empty() && !row_domain.contains(".workbuddy.ai")
+                && (row_domain.contains("workbuddy.cn")
+                    || row_domain.contains("codebuddy.cn")
+                    || row_domain.contains("copilot.tencent.com")));
+        if is_explicit_cn {
+            invalid += 1;
+            continue;
         }
+        let Ok(mut a) = serde_json::from_value::<WorkBuddyAccount>(row.clone()) else {
+            invalid += 1;
+            continue;
+        };
+        // 兼容 workbuddy2api-hub 导出（format: "workbuddy-accounts"）：无 id、凭证内联在账号对象上
+        let inline_at = as_str(row.get("accessToken").or_else(|| row.get("access_token")))
+            .unwrap_or_default();
+        let inline_rt = as_str(row.get("refreshToken").or_else(|| row.get("refresh_token")))
+            .unwrap_or_default();
+        if a.id.is_empty() && !inline_at.is_empty() {
+            a.id = account_id_of(&inline_at);
+        }
+        if a.access_token_expires_at.is_none() {
+            a.access_token_expires_at = super::common::as_ts_seconds(
+                row.get("expiresAt")
+                    .or_else(|| row.get("expires_at"))
+                    .or_else(|| row.get("expiresAtMs")),
+            );
+        }
+        if a.proxy_url.is_none() {
+            if let Some(p) = row.get("proxy").and_then(Value::as_str).map(str::trim) {
+                if p.starts_with("http://") || p.starts_with("https://") {
+                    a.proxy_url = Some(p.to_string());
+                }
+            }
+        }
+        let inline_rec = if !inline_at.is_empty() || !inline_rt.is_empty() {
+            let mut rec = json!({
+                "access_token": inline_at,
+                "domain": intl_domain_or(if row_domain.is_empty() { None } else { Some(row_domain.to_string()) }),
+            });
+            if !inline_rt.is_empty() {
+                rec["refresh_token"] = json!(inline_rt);
+            }
+            if let Some(exp) = a.access_token_expires_at {
+                rec["expires_at_ms"] = json!(exp * 1000);
+            }
+            if let Some(eid) = as_str(row.get("enterpriseId").or_else(|| row.get("enterprise_id")))
+                .filter(|s| !s.is_empty())
+            {
+                rec["enterprise_id"] = json!(eid);
+            }
+            if !a.uid.is_empty() {
+                rec["uid"] = json!(a.uid);
+            }
+            Some(rec)
+        } else {
+            None
+        };
+        new_accounts.push((a, inline_rec));
     }
 
     let _guard = state.buddy_ai_pool_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -2091,34 +2185,51 @@ pub fn buddy_ai_accounts_import(
             .unwrap_or(false)
     };
     let mut token_targets: Vec<(String, Value)> = Vec::new();
-    for a in new_accounts {
+    let mut pool_dirty = false;
+    for (a, inline_rec) in new_accounts {
         // id 硬校验（审查 #12）：改用 fs_utils::ensure_uid_safe 白名单——字符集限定
         // + 拒绝 ..，与 buddy_ai_account_remove 同口径
         if fs_utils::ensure_uid_safe(&a.id).is_err() {
             invalid += 1;
             continue;
         }
-        if pool.accounts.iter().any(|x| x.id == a.id) {
+        let rec_candidate = imported_tokens
+            .as_ref()
+            .and_then(|tmap| tmap.get(&a.id).cloned())
+            .or(inline_rec);
+        let rec_valid = rec_candidate.as_ref().map(|rec| {
+            rec.get("access_token").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
+                || rec.get("refresh_token").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
+        }).unwrap_or(false);
+        if let Some(existing) = pool
+            .accounts
+            .iter_mut()
+            .find(|x| x.id == a.id || (!a.uid.is_empty() && x.uid == a.uid))
+        {
+            // 同账号已存在：补齐空昵称，并在缺少凭证时回灌（不覆盖既有轮换凭证）
+            if existing.nickname.trim().is_empty() && !a.nickname.trim().is_empty() {
+                existing.nickname = a.nickname;
+                pool_dirty = true;
+            }
+            if !store_has_creds(&existing.id) && rec_valid {
+                if let Some(rec) = rec_candidate {
+                    token_targets.push((existing.id.clone(), rec));
+                }
+            }
             skipped += 1;
             continue;
         }
         // 凭证副本回灌：仅当 token store 中该 id 不存在或无有效凭证
-        //（避免覆盖池内轮换后的新凭证；store 已有有效凭证则跳过回灌）
-        if !store_has_creds(&a.id) {
-            if let Some(tmap) = &imported_tokens {
-                if let Some(rec) = tmap.get(&a.id) {
-                    if rec.get("access_token").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
-                        || rec.get("refresh_token").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
-                    {
-                        token_targets.push((a.id.clone(), rec.clone()));
-                    }
-                }
+        if !store_has_creds(&a.id) && rec_valid {
+            if let Some(rec) = rec_candidate {
+                token_targets.push((a.id.clone(), rec));
             }
         }
         pool.accounts.push(a);
         added += 1;
+        pool_dirty = true;
     }
-    if added > 0 {
+    if pool_dirty {
         save_buddy_pool(&state, &pool)?;
     }
     let mut tokens_added = 0usize;
@@ -2280,5 +2391,47 @@ mod tests {
         assert_eq!(intl_domain_or(Some(String::new())), INTL_DOMAIN);
         assert_eq!(intl_domain_or(Some("copilot.tencent.com".into())), INTL_DOMAIN);
         assert_eq!(intl_domain_or(Some("www.workbuddy.ai".into())), "www.workbuddy.ai");
+    }
+
+    /// 兼容 workbuddy2api-hub 导出（format: "workbuddy-accounts"）：自动按 accessToken
+    /// 派生 wb-<12hex> id、写入内联凭证、拒绝显式国内区条目、同 uid 回填缺失昵称
+    #[test]
+    fn buddy_ai_import_accepts_workbuddy2api_hub_format() {
+        let _vault_guard = crate::vault::vault_test_guard();
+        let st = tmp_state("hub_import");
+        let payload = json!({
+            "format": "workbuddy-accounts",
+            "version": 1,
+            "accounts": [
+                {
+                    "uid": "3916f40f-6181-45a7-874b-61a0fcf4a84e",
+                    "nickname": "coding-ai-cyber",
+                    "domain": "www.workbuddy.ai",
+                    "realm": "intl",
+                    "accessToken": "tok-intl-demo-123",
+                    "refreshToken": "rt-intl-demo-456",
+                    "expiresAt": 1825551165
+                },
+                {
+                    "uid": "cn-uid-1",
+                    "nickname": "cn-user",
+                    "domain": "www.workbuddy.cn",
+                    "realm": "cn",
+                    "accessToken": "tok-cn-should-reject"
+                }
+            ]
+        });
+        let r = buddy_ai_accounts_import(&st, payload, None).unwrap();
+        assert_eq!(r["added"], 1);
+        assert_eq!(r["invalid"], 1);
+        assert_eq!(r["tokens_added"], 1);
+
+        let pool = load_buddy_pool(&st);
+        assert_eq!(pool.accounts.len(), 1);
+        assert_eq!(pool.accounts[0].nickname, "coding-ai-cyber");
+        assert_eq!(pool.accounts[0].uid, "3916f40f-6181-45a7-874b-61a0fcf4a84e");
+        assert_eq!(pool.accounts[0].access_token_expires_at, Some(1825551165));
+        assert!(pool.accounts[0].id.starts_with("wb-"));
+        let _ = std::fs::remove_dir_all(&st.data_dir);
     }
 }

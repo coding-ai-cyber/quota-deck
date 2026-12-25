@@ -113,9 +113,14 @@ export default function BuddyAiAccounts() {
     }
   }, []);
 
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (fetchCredits = false) => {
     setLoading(true);
     try {
+      if (fetchCredits) {
+        await api.buddyai.creditsFetch().catch((err) => {
+          pushToast('warn', `积分刷新部分失败：${String(err).slice(0, 120)}`);
+        });
+      }
       const [accs, gs, recs] = await Promise.all([
         api.buddyai.accountsList(),
         api.groups.sharedList().catch(() => [] as GroupView[]),
@@ -465,7 +470,7 @@ export default function BuddyAiAccounts() {
               disabled: oauthBusy,
               title: oauthBusy ? 'OAuth 流程进行中…' : '通过 OAuth 授权登录添加账号',
             }}
-            onRefresh={() => void refresh()}
+            onRefresh={() => void refresh(true)}
             refreshing={loading}
             refreshTitle="刷新账号与积分"
             group={{

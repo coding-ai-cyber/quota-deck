@@ -785,8 +785,10 @@ pub fn workbuddy_accounts_export(
 /// P2：tags 字段恢复共享标签绑定（仅本机已存在的 tag id，未知 id 忽略）。
 
 pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -> Result<serde_json::Value, String> {
-    if payload.get("kind").and_then(|v| v.as_str()) != Some("aiwork-workbuddy-pool") {
-        return Err("文件格式无法识别（缺少 aiwork-workbuddy-pool 标记）".into());
+    let is_native = payload.get("kind").and_then(|v| v.as_str()) == Some("aiwork-workbuddy-pool");
+    let is_hub = payload.get("format").and_then(|v| v.as_str()) == Some("workbuddy-accounts");
+    if !is_native && !is_hub {
+        return Err("文件格式无法识别（支持本应用导出或 workbuddy2api-hub 导出的 JSON）".into());
     }
     let accounts = payload
         .get("accounts")
@@ -826,7 +828,12 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
     // 重新导入可补齐（对齐 qoder data_io 导入同款修法）
     let mut cred_writes: Vec<(String, serde_json::Value)> = Vec::new();
     for a in accounts {
-        let id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let inline_at = as_str(a.get("accessToken").or_else(|| a.get("access_token"))).unwrap_or_default();
+        let inline_rt = as_str(a.get("refreshToken").or_else(|| a.get("refresh_token"))).unwrap_or_default();
+        let mut id = a.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if id.is_empty() && !inline_at.is_empty() {
+            id = account_id_of(&inline_at);
+        }
         if id.is_empty() {
             rejected.push(serde_json::json!({ "id": id, "reason": "缺少 id" }));
             continue;
@@ -843,16 +850,56 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
             rejected.push(serde_json::json!({ "id": id, "reason": "id 不符合 wb-<12位十六进制小写> 规则" }));
             continue;
         }
-        // §4.7 兼容窗口：凭证 rec 的 domain 含 .workbuddy.ai = 国际账号，拒绝入 CN 池
-        // （迁移仅一次性兜底，导入侧拦截防混居复发；国际账号统一走 BuddyAi 页导入）
-        let cred_domain = a.get("credential").and_then(|c| c.get("domain")).and_then(|v| v.as_str());
-        if is_intl_credential(cred_domain, None) {
+        // §4.7 兼容窗口：凭证 rec 或顶层 domain 含 .workbuddy.ai / realm=intl = 国际账号，拒绝入 CN 池
+        let cred_domain = a
+            .get("credential")
+            .and_then(|c| c.get("domain"))
+            .and_then(|v| v.as_str())
+            .or_else(|| a.get("domain").and_then(|v| v.as_str()));
+        let realm_is_intl = a
+            .get("realm")
+            .and_then(|v| v.as_str())
+            .map(|r| r.eq_ignore_ascii_case("intl") || r.eq_ignore_ascii_case("global"))
+            .unwrap_or(false);
+        if realm_is_intl
+            || is_intl_credential(cred_domain, if inline_at.is_empty() { None } else { Some(inline_at.as_str()) })
+        {
             rejected.push(serde_json::json!({
                 "id": id,
-                "reason": "国际版账号（workbuddy.ai），请走 BuddyAi 页导入（buddy-ai 独立池）",
+                "reason": "国际版账号（workbuddy.ai），请走「Buddy 国际」页导入",
             }));
             continue;
         }
+        let exp_s = a
+            .get("access_token_expires_at")
+            .and_then(|v| v.as_i64())
+            .or_else(|| as_ts_seconds(a.get("expiresAt").or_else(|| a.get("expires_at"))));
+        let cred_opt: Option<serde_json::Value> = a
+            .get("credential")
+            .filter(|c| c.is_object())
+            .cloned()
+            .or_else(|| {
+                if inline_at.is_empty() && inline_rt.is_empty() {
+                    None
+                } else {
+                    let mut rec = serde_json::json!({ "access_token": inline_at });
+                    if !inline_rt.is_empty() {
+                        rec["refresh_token"] = serde_json::json!(inline_rt);
+                    }
+                    if let Some(exp) = exp_s {
+                        rec["expires_at_ms"] = serde_json::json!(exp * 1000);
+                    }
+                    if let Some(d) = cred_domain.filter(|s| !s.is_empty()) {
+                        rec["domain"] = serde_json::json!(d);
+                    }
+                    if let Some(eid) = as_str(a.get("enterpriseId").or_else(|| a.get("enterprise_id")))
+                        .filter(|s| !s.is_empty())
+                    {
+                        rec["enterprise_id"] = serde_json::json!(eid);
+                    }
+                    Some(rec)
+                }
+            });
         // 按 uid 幂等（uid 优先，id 兜底，同 find_uid_or_id）：命中 → 原位更新并保留原 id
         // （换 token / 异机 id 的同账号不再产生重复条目，快照与分组引用不悬空）。
         // group_id/note/phone_masked 属本地/用户可编辑数据，更新时不覆盖，仅新增时采用。
@@ -869,7 +916,7 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
             if !edition.is_empty() {
                 x.edition_type = edition;
             }
-            if let Some(v) = a.get("access_token_expires_at").and_then(|v| v.as_i64()) {
+            if let Some(v) = exp_s {
                 x.access_token_expires_at = Some(v);
             }
             if let Some(v) = a.get("refresh_token_expires_at").and_then(|v| v.as_i64()) {
@@ -880,8 +927,8 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
             crate::commands::tags::collect_import_tags(a, &x.id, &tag_defs, &mut tag_bindings, &mut tags_ignored);
             // 凭证副本回写（导出时含凭证才有效）：写回保留的原 id 名下，与池条目对齐
             //（审查 P2：先收集，save_pool 成功后统一落库并逐条聚合失败）
-            if let Some(cred) = a.get("credential").filter(|c| c.is_object()) {
-                cred_writes.push((x.id.clone(), cred.clone()));
+            if let Some(cred) = cred_opt {
+                cred_writes.push((x.id.clone(), cred));
             }
             continue;
         }
@@ -898,7 +945,7 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
             nickname: a.get("nickname").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             phone_masked: a.get("phone_masked").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
             edition_type: a.get("edition_type").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
-            access_token_expires_at: a.get("access_token_expires_at").and_then(|v| v.as_i64()),
+            access_token_expires_at: exp_s,
             refresh_token_expires_at: a.get("refresh_token_expires_at").and_then(|v| v.as_i64()),
             group_id: entry_gid,
             note: a.get("note").and_then(|v| v.as_str()).unwrap_or_default().to_string(),
@@ -908,8 +955,8 @@ pub fn workbuddy_accounts_import(state: &AppState, payload: serde_json::Value) -
         added += 1;
         crate::commands::tags::collect_import_tags(a, &id, &tag_defs, &mut tag_bindings, &mut tags_ignored);
         // 凭证副本回写（导出时含凭证才有效）（审查 P2：先收集，save_pool 成功后统一落库）
-        if let Some(cred) = a.get("credential").filter(|c| c.is_object()) {
-            cred_writes.push((id.clone(), cred.clone()));
+        if let Some(cred) = cred_opt {
+            cred_writes.push((id.clone(), cred));
         }
     }
     save_pool(state, &pool)?;
@@ -1314,5 +1361,52 @@ mod tests {
             )),
             Some(1_700_000_000)
         );
+    }
+
+    #[test]
+    fn workbuddy_import_accepts_workbuddy2api_hub_cn_and_rejects_intl() {
+        let _vault_guard = crate::vault::vault_test_guard();
+        let dir = std::env::temp_dir().join(format!(
+            "wb-hub-import-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .subsec_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let st = crate::state::AppState::with_data_dir(dir.clone());
+        let payload = serde_json::json!({
+            "format": "workbuddy-accounts",
+            "version": 1,
+            "accounts": [
+                {
+                    "uid": "cn-uid-999",
+                    "nickname": "国内小号",
+                    "domain": "www.workbuddy.cn",
+                    "realm": "cn",
+                    "accessToken": "tok-cn-valid-001",
+                    "refreshToken": "rt-cn-valid-001",
+                    "expiresAt": 1825551165
+                },
+                {
+                    "uid": "intl-uid-888",
+                    "nickname": "coding-ai-cyber",
+                    "domain": "www.workbuddy.ai",
+                    "realm": "intl",
+                    "accessToken": "tok-intl-002"
+                }
+            ]
+        });
+        let r = super::workbuddy_accounts_import(&st, payload).unwrap();
+        assert_eq!(r["added"], 1);
+        assert_eq!(r["with_credentials"], 1);
+        assert_eq!(r["rejected"].as_array().unwrap().len(), 1);
+        let pool = super::super::common::load_pool(&st);
+        assert_eq!(pool.accounts.len(), 1);
+        assert_eq!(pool.accounts[0].nickname, "国内小号");
+        assert_eq!(pool.accounts[0].access_token_expires_at, Some(1825551165));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

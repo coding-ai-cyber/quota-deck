@@ -735,7 +735,7 @@ pub const REGION_GLOBAL: WbRegionEndpoints = WbRegionEndpoints {
     login_base: "https://www.workbuddy.ai",
     platform: "workbuddy-ai",
     web_origin: "https://www.workbuddy.ai",
-    account_path: "/v2/plugin/auth/account",
+    account_path: "/v2/plugin/login/account",
     refresh_base: "https://www.workbuddy.ai",
     billing_base: BILLING_BASE_GLOBAL,
     // R-3 附录 A：桌面端身份 `WorkBuddy/5.5.2 WorkBuddy AI/5.5.2 CLI/2.137.1`

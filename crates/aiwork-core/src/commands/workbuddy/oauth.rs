@@ -356,10 +356,28 @@ fn oauth_flow(
             .unwrap_or_default();
         edition = as_str(fs_utils::dig(&body, &["editionType", "edition_type"])).unwrap_or_default();
     }
-    if uid.is_empty() {
-        uid = jwt_claims(&token)
-            .and_then(|c| c.get("sub").and_then(|v| v.as_str()).map(|s| s.to_string()))
-            .unwrap_or_default();
+    if nickname.is_empty() && intl {
+        if let Some(n) = super::buddy_ai::fetch_intl_console_nickname(&agent, &token) {
+            nickname = n;
+        }
+    }
+    if uid.is_empty() || nickname.is_empty() {
+        if let Some(claims) = jwt_claims(&token) {
+            if uid.is_empty() {
+                uid = claims
+                    .get("sub")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+            }
+            if nickname.is_empty() {
+                nickname = as_str(fs_utils::dig(
+                    &claims,
+                    &["nickname", "preferred_username", "name", "email"],
+                ))
+                .unwrap_or_default();
+            }
+        }
     }
     let exp_s: Option<i64> = expires_in_s
         .map(|s| chrono::Utc::now().timestamp() + s)
@@ -479,6 +497,10 @@ fn oauth_flow(
     // last_daily_chat 本地幂等早返回，秒级空过）
     if matches!(sink, PoolSink::BuddyAi) {
         super::buddy_ai::spawn_oauth_checkin_catchup_buddy_ai(state, &target_id);
+        let st_credits = state.clone();
+        std::thread::spawn(move || {
+            let _ = super::buddy_ai::buddy_ai_credits_sync_impl(&st_credits);
+        });
     } else {
         super::checkin::spawn_oauth_checkin_catchup(state, &target_id, &label);
     }
