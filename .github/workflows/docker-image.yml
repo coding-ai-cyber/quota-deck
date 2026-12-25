@@ -157,8 +157,11 @@ jobs:
           tags: |
             type=raw,value=${{ steps.ver.outputs.version }}
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
             type=ref,event=branch
             type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
             type=sha,format=short
 
       - name: 合并 manifest 并推送
@@ -172,3 +175,29 @@ jobs:
         run: |
           docker buildx imagetools inspect \
             ${{ env.REGISTRY }}/${{ steps.img.outputs.image }}:${{ steps.ver.outputs.version }}
+
+  release:
+    name: 创建 GitHub Release（v* tag）
+    needs: merge
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: 发布 Release（若尚不存在）
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          IMG="${GITHUB_REPOSITORY,,}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists, skip."
+            exit 0
+          fi
+          gh release create "$TAG" \
+            --title "QuotaDeck $TAG" \
+            --generate-notes \
+            --notes "Docker 镜像：\`ghcr.io/${IMG}:${TAG#v}\` / \`ghcr.io/${IMG}:latest\`（国内镜像源：\`ghcr.nju.edu.cn/${IMG}:latest\`）"

@@ -521,6 +521,17 @@ export const api = {
     startupNoticeTake: () => invoke<string | null>('startup_notice_take'),
     settingsGet: () => invoke<Settings>('settings_get'),
     settingsSet: (patch: Partial<Settings>) => invoke('settings_set', { patch }),
+    checkUpdate: (force = false) =>
+      invoke<{
+        current_version: string;
+        latest_version: string | null;
+        has_update: boolean;
+        release_url: string;
+        release_notes: string | null;
+        published_at: string | null;
+        checked_at: number;
+        error: string | null;
+      }>('app_check_update', { force }),
   },
   scheduler: {
     // 内置定时任务状态（key/name/time/enabled + 最近一次执行情况）

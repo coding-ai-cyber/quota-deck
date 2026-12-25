@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   LayoutDashboard,
   Users,
@@ -17,11 +17,12 @@ import {
   Code2,
 } from 'lucide-react';
 import { useAppStore } from '../store';
+import { api } from '../lib/tauri';
 import { cn } from '../lib/cn';
 import { nextTheme } from '../lib/themes';
 import type { AppKey, ViewKey } from '../types';
 import { viewKeyToSection, type UnifiedSection } from './UnifiedPlatformTabs';
-import AboutDialog from './AboutDialog';
+import AboutDialog, { type AppUpdateInfo } from './AboutDialog';
 import SystemDialog from './SystemDialog';
 import { BrandMark } from './BrandMark';
 
@@ -58,6 +59,22 @@ export default function Sidebar({
   const setShowApiManager = useAppStore((s) => s.setShowApiManager);
   const [showAbout, setShowAbout] = useState(false);
   const [showSystem, setShowSystem] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<AppUpdateInfo | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    void api.misc
+      .checkUpdate(false)
+      .then((info) => {
+        if (alive) setUpdateInfo(info);
+      })
+      .catch(() => {
+        /* 离线/受限网络静默降级 */
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const activeSection = viewKeyToSection(view);
 
@@ -153,16 +170,31 @@ export default function Sidebar({
           </button>
           <button
             onClick={() => setShowAbout(true)}
-            className="flex h-8 flex-1 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-slate-800 hover:shadow-sm active:scale-95 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
+            className="relative flex h-8 flex-1 items-center justify-center rounded-lg text-slate-500 transition hover:bg-white hover:text-slate-800 hover:shadow-sm active:scale-95 dark:text-zinc-400 dark:hover:bg-zinc-800 dark:hover:text-zinc-100"
             aria-label="软件说明"
-            title="软件说明（版本 / 概述 / 作者 / 版权）"
+            title={
+              updateInfo?.has_update && updateInfo.latest_version
+                ? `发现新版本 v${updateInfo.latest_version}（点击查看升级指引）`
+                : '软件说明（版本 / 更新检查 / 概述 / 版权）'
+            }
           >
             <Info size={15} />
+            {updateInfo?.has_update && (
+              <span
+                aria-hidden="true"
+                className="absolute right-2 top-1.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-zinc-900"
+              />
+            )}
           </button>
         </div>
       </div>
       <SystemDialog open={showSystem} onClose={() => setShowSystem(false)} />
-      <AboutDialog open={showAbout} onClose={() => setShowAbout(false)} />
+      <AboutDialog
+        open={showAbout}
+        onClose={() => setShowAbout(false)}
+        updateInfo={updateInfo}
+        onUpdateInfo={setUpdateInfo}
+      />
     </aside>
   );
 }

@@ -1,6 +1,9 @@
-import { Github, ExternalLink } from 'lucide-react';
+import { useState } from 'react';
+import { Github, ExternalLink, RefreshCw, Copy, Check, ArrowUpCircle } from 'lucide-react';
 import { Modal } from './ui';
 import { BrandMark } from './BrandMark';
+import { api } from '../lib/tauri';
+import { copyText } from '../lib/clipboard';
 import {
   APP_NAME,
   APP_TAGLINE,
@@ -14,23 +17,131 @@ import {
   APP_VERSION,
 } from '../lib/about';
 
-export default function AboutDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+export interface AppUpdateInfo {
+  current_version: string;
+  latest_version: string | null;
+  has_update: boolean;
+  release_url: string;
+  release_notes: string | null;
+  published_at: string | null;
+  checked_at: number;
+  error: string | null;
+}
+
+const UPGRADE_CMD = 'docker compose pull && docker compose up -d';
+
+export default function AboutDialog({
+  open,
+  onClose,
+  updateInfo,
+  onUpdateInfo,
+}: {
+  open: boolean;
+  onClose: () => void;
+  updateInfo?: AppUpdateInfo | null;
+  onUpdateInfo?: (info: AppUpdateInfo) => void;
+}) {
+  const [checking, setChecking] = useState(false);
+  const [copied, setCopied] = useState(false);
+
+  const handleCheck = async () => {
+    setChecking(true);
+    try {
+      const info = await api.misc.checkUpdate(true);
+      onUpdateInfo?.(info);
+    } catch {
+      /* 静默降级 */
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const handleCopyCmd = async () => {
+    if (await copyText(UPGRADE_CMD)) {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    }
+  };
+
   return (
     <Modal open={open} onClose={onClose} title="关于">
       <div className="space-y-4 text-sm text-slate-600 dark:text-zinc-300">
         {/* 品牌头 */}
-        <div className="flex items-center gap-3">
-          <BrandMark size={44} iconSize={24} />
-          <div>
-            <div className="flex items-center gap-2 text-base font-bold text-slate-800 dark:text-zinc-100">
-              {APP_NAME}
-              <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
-                v{APP_VERSION}
-              </span>
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <BrandMark size={44} iconSize={24} />
+            <div>
+              <div className="flex items-center gap-2 text-base font-bold text-slate-800 dark:text-zinc-100">
+                {APP_NAME}
+                <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-semibold text-slate-500 dark:bg-zinc-800 dark:text-zinc-400">
+                  v{APP_VERSION}
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">{APP_TAGLINE}</div>
             </div>
-            <div className="mt-0.5 text-xs text-slate-500 dark:text-zinc-400">{APP_TAGLINE}</div>
           </div>
+          <button
+            type="button"
+            onClick={() => void handleCheck()}
+            disabled={checking}
+            className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+          >
+            <RefreshCw size={12} className={checking ? 'animate-spin' : ''} />
+            {checking ? '检查中…' : '检查更新'}
+          </button>
         </div>
+
+        {/* 版本更新状态 */}
+        {updateInfo?.has_update && updateInfo.latest_version ? (
+          <div className="space-y-2 rounded-xl border border-emerald-200 bg-emerald-50/70 p-3 text-xs dark:border-emerald-500/30 dark:bg-emerald-500/10">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-700 dark:text-emerald-300">
+                <ArrowUpCircle size={14} />
+                发现新版本 v{updateInfo.latest_version}
+              </span>
+              <a
+                href={updateInfo.release_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-emerald-700 underline underline-offset-2 hover:text-emerald-600 dark:text-emerald-300"
+              >
+                查看发布说明 <ExternalLink size={11} />
+              </a>
+            </div>
+            {updateInfo.release_notes && (
+              <p className="whitespace-pre-line text-[11px] leading-relaxed text-slate-600 dark:text-zinc-300">
+                {updateInfo.release_notes}
+              </p>
+            )}
+            <div className="flex items-center justify-between gap-2 rounded-lg bg-white/80 px-2.5 py-1.5 font-mono text-[11px] text-slate-700 dark:bg-zinc-900/80 dark:text-zinc-200">
+              <span className="truncate">{UPGRADE_CMD}</span>
+              <button
+                type="button"
+                onClick={() => void handleCopyCmd()}
+                className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-sans font-medium text-emerald-700 hover:bg-emerald-100 dark:text-emerald-300 dark:hover:bg-emerald-500/20"
+              >
+                {copied ? <Check size={12} /> : <Copy size={12} />}
+                {copied ? '已复制' : '复制升级命令'}
+              </button>
+            </div>
+          </div>
+        ) : updateInfo?.latest_version ? (
+          <div className="flex items-center justify-between rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500 dark:bg-zinc-900/70 dark:text-zinc-400">
+            <span>当前已是最新版本（v{updateInfo.latest_version}）</span>
+            <a
+              href={updateInfo.release_url}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-slate-500 hover:text-slate-700 dark:hover:text-zinc-200"
+            >
+              Releases <ExternalLink size={11} />
+            </a>
+          </div>
+        ) : updateInfo?.error ? (
+          <div className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-400 dark:bg-zinc-900/70 dark:text-zinc-500">
+            {updateInfo.error}
+          </div>
+        ) : null}
 
         {/* 概述 */}
         <div>

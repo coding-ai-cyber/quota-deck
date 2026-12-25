@@ -295,6 +295,10 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
                 .unwrap_or_else(|| args.clone());
             misc::settings_set(state, patch).and_then(to_json)
         }
+        "app_check_update" => {
+            let force = opt_arg(&args, "force")?.unwrap_or(false);
+            to_json(misc::app_check_update(force))
+        }
 
         // ==================== api_server（网关管理） ====================
         "pool_list" => to_json(api_server_cmd::pool_list(state)),

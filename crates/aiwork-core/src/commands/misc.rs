@@ -182,3 +182,166 @@ pub fn settings_set(state: &AppState, patch: serde_json::Value) -> Result<(), St
         Ok::<_, String>(true)
     })
 }
+
+// ---------------- 版本更新检查 ----------------
+
+const UPDATE_RELEASES_API: &str =
+    "https://api.github.com/repos/coding-ai-cyber/quota-deck/releases/latest";
+const UPDATE_RELEASES_WEB: &str =
+    "https://github.com/coding-ai-cyber/quota-deck/releases";
+const UPDATE_CACHE_OK_SECS: u64 = 6 * 3600;
+const UPDATE_CACHE_ERR_SECS: u64 = 10 * 60;
+
+#[derive(Serialize, Clone, Debug)]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    pub release_url: String,
+    pub release_notes: Option<String>,
+    pub published_at: Option<String>,
+    pub checked_at: i64,
+    pub error: Option<String>,
+}
+
+fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
+    let trimmed = raw.trim().trim_start_matches(['v', 'V']);
+    let core = trimmed.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
+    Some((major, minor, patch))
+}
+
+pub(crate) fn is_newer_semver(current: &str, latest: &str) -> bool {
+    match (parse_semver(current), parse_semver(latest)) {
+        (Some(c), Some(l)) => l > c,
+        _ => false,
+    }
+}
+
+fn update_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, AppUpdateInfo)>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<Option<(std::time::Instant, AppUpdateInfo)>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(None))
+}
+
+/// 检查 GitHub Releases 最新版本（6 小时内存缓存，失败 10 分钟负缓存，永不阻塞/报错 500）。
+pub fn app_check_update(force: bool) -> AppUpdateInfo {
+    if !force {
+        if let Some((at, info)) = update_cache().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let ttl = if info.error.is_some() {
+                UPDATE_CACHE_ERR_SECS
+            } else {
+                UPDATE_CACHE_OK_SECS
+            };
+            if at.elapsed().as_secs() < ttl {
+                return info.clone();
+            }
+        }
+    }
+
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let now = chrono::Utc::now().timestamp();
+    let agent = crate::tasks::http_agent(6);
+    let resp = agent
+        .get(UPDATE_RELEASES_API)
+        .set("Accept", "application/vnd.github+json")
+        .set("User-Agent", &format!("QuotaDeck/{current}"))
+        .call();
+
+    let info = match resp {
+        Ok(r) => match r.into_json::<serde_json::Value>() {
+            Ok(v) => {
+                let tag = v
+                    .get("tag_name")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim().trim_start_matches(['v', 'V']).to_string())
+                    .filter(|s| !s.is_empty());
+                let url = v
+                    .get("html_url")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| UPDATE_RELEASES_WEB.to_string());
+                let notes = v
+                    .get("body")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| {
+                        let chars: String = s.chars().take(600).collect();
+                        if s.chars().count() > 600 { format!("{chars}…") } else { chars }
+                    });
+                let published_at = v
+                    .get("published_at")
+                    .and_then(|x| x.as_str())
+                    .map(|s| s.to_string());
+                let has_update = tag
+                    .as_deref()
+                    .map(|latest| is_newer_semver(&current, latest))
+                    .unwrap_or(false);
+                AppUpdateInfo {
+                    current_version: current,
+                    latest_version: tag,
+                    has_update,
+                    release_url: url,
+                    release_notes: notes,
+                    published_at,
+                    checked_at: now,
+                    error: None,
+                }
+            }
+            Err(e) => AppUpdateInfo {
+                current_version: current,
+                latest_version: None,
+                has_update: false,
+                release_url: UPDATE_RELEASES_WEB.to_string(),
+                release_notes: None,
+                published_at: None,
+                checked_at: now,
+                error: Some(format!("解析版本响应失败: {e}")),
+            },
+        },
+        Err(ureq::Error::Status(404, _)) => AppUpdateInfo {
+            current_version: current,
+            latest_version: None,
+            has_update: false,
+            release_url: UPDATE_RELEASES_WEB.to_string(),
+            release_notes: None,
+            published_at: None,
+            checked_at: now,
+            error: Some("仓库尚未发布 Release".into()),
+        },
+        Err(e) => AppUpdateInfo {
+            current_version: current,
+            latest_version: None,
+            has_update: false,
+            release_url: UPDATE_RELEASES_WEB.to_string(),
+            release_notes: None,
+            published_at: None,
+            checked_at: now,
+            error: Some(format!("检查更新暂不可用: {e}")),
+        },
+    };
+
+    *update_cache().lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), info.clone()));
+    info
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn semver_comparison_handles_v_prefix_and_ordering() {
+        assert!(is_newer_semver("1.7.7", "v2.0.0"));
+        assert!(is_newer_semver("2.0.0", "2.0.1"));
+        assert!(is_newer_semver("2.0.9", "2.1.0"));
+        assert!(!is_newer_semver("2.0.0", "v2.0.0"));
+        assert!(!is_newer_semver("2.1.0", "2.0.9"));
+        assert!(!is_newer_semver("2.0.0", "invalid"));
+    }
+}
