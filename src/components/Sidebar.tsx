@@ -4,6 +4,7 @@ import {
   Users,
   PlayCircle,
   Coins,
+  History,
   Settings,
   Server,
   KeyRound,
@@ -28,12 +29,13 @@ import { BrandMark } from './BrandMark';
 
 export type { ViewKey };
 
-/** 统一工作台固定 6 项菜单（去掉重复的 5 套应用侧栏与底部切换 Tab） */
+/** 统一工作台主导航菜单 */
 const UNIFIED_NAV: { key: UnifiedSection; label: string; icon: typeof Users }[] = [
   { key: 'overview', label: '全局概览', icon: LayoutDashboard },
   { key: 'accounts', label: '账号管理', icon: Users },
   { key: 'checkin', label: '每日签到', icon: PlayCircle },
   { key: 'credits', label: '积分看板', icon: Coins },
+  { key: 'usage-records', label: '使用记录', icon: History },
   { key: 'api-service', label: '资源调度', icon: Server },
   { key: 'settings', label: '环境配置', icon: Settings },
 ];

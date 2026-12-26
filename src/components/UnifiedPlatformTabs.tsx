@@ -1,12 +1,13 @@
 import { isAppVisible } from '../lib/appVisibility';
 import type { AppKey, Settings, ViewKey } from '../types';
 
-/** 统一工作台顶部 6 个菜单语义 */
+/** 统一工作台侧边栏菜单语义 */
 export type UnifiedSection =
   | 'overview'
   | 'accounts'
   | 'checkin'
   | 'credits'
+  | 'usage-records'
   | 'api-service'
   | 'settings'
   | 'logs';
@@ -44,6 +45,7 @@ export function getVisiblePlatformTabs(settings: Settings | null): PlatformTabMe
 
 export function sectionToViewKey(section: UnifiedSection, platform: PlatformTabKey): ViewKey {
   if (section === 'overview') return 'unified-overview';
+  if (section === 'usage-records') return 'usage-records';
   if (section === 'logs') return 'logs';
   if (platform === 'trae') {
     if (section === 'accounts') return 'accounts';
@@ -66,6 +68,7 @@ export function sectionToViewKey(section: UnifiedSection, platform: PlatformTabK
 
 export function viewKeyToSection(view: ViewKey): UnifiedSection {
   if (view === 'unified-overview' || view === 'dashboard') return 'overview';
+  if (view === 'usage-records') return 'usage-records';
   if (view === 'logs') return 'logs';
   if (view.endsWith('accounts')) return 'accounts';
   if (view.endsWith('checkin')) return 'checkin';

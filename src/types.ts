@@ -3,6 +3,7 @@
 
 export type ViewKey =
   | 'unified-overview'
+  | 'usage-records'
   | 'dashboard'
   | 'accounts'
   | 'checkin'

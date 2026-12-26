@@ -14,6 +14,7 @@ import { useAppStore } from './store';
 import { resolveTheme } from './lib/themes';
 import Login from './pages/Login';
 import UnifiedOverview from './pages/UnifiedOverview';
+import UsageRecords from './pages/UsageRecords';
 import Accounts from './pages/Accounts';
 import Checkin from './pages/Checkin';
 import Logs from './pages/Logs';
@@ -46,6 +47,7 @@ function renderSection(
   onJump: (sec: UnifiedSection, plat: PlatformTabKey) => void,
 ) {
   if (section === 'overview') return <UnifiedOverview onJump={onJump} />;
+  if (section === 'usage-records') return <UsageRecords />;
   if (section === 'logs') return <Logs />;
 
   if (platform === 'trae') {
@@ -124,7 +126,7 @@ export default function App() {
 
   const handleSelectPlatform = (nextPlatform: PlatformTabKey) => {
     setPlatform(nextPlatform);
-    if (section !== 'overview' && section !== 'logs') {
+    if (section !== 'overview' && section !== 'usage-records' && section !== 'logs') {
       setView(sectionToViewKey(section, nextPlatform));
     }
   };
@@ -176,7 +178,7 @@ export default function App() {
     );
   }
 
-  const showPlatformTabs = section !== 'overview' && section !== 'logs';
+  const showPlatformTabs = section !== 'overview' && section !== 'usage-records' && section !== 'logs';
   const safePlatform = visiblePlatforms.some((p) => p.key === platform)
     ? platform
     : visiblePlatforms[0]?.key ?? 'trae';

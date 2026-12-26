@@ -188,7 +188,7 @@ function statusChipCls(status: number): string {
   return 'bg-rose-100 text-rose-700 dark:bg-rose-500/15 dark:text-rose-300';
 }
 
-function ApiRecentRequests() {
+export function ApiRecentRequests({ defaultDays = 3 }: { defaultDays?: number } = {}) {
   // D-14：可选时间窗口（后端 api_logs_recent 默认 3 天），供「天数」按钮组切换
   const RECENT_DAYS = [1, 3, 7, 14, 30] as const;
   const [rows, setRows] = useState<ApiLogEntry[]>([]);
@@ -199,8 +199,8 @@ function ApiRecentRequests() {
   const [result, setResult] = useState('all');
   const [loading, setLoading] = useState(false);
   // D-14：当前窗口天数；daysRef 双轨记录，防 load 闭包拿到旧值
-  const [days, setDays] = useState(3);
-  const daysRef = useRef(3);
+  const [days, setDays] = useState(defaultDays);
+  const daysRef = useRef(defaultDays);
   const reqIdRef = useRef(0);
 
   const load = useCallback(async (p: number, pf: string, rf: string, d?: number) => {
