@@ -299,6 +299,7 @@ pub fn dispatch(admin: &AdminState, name: &str, args: Value) -> Result<Value, St
             let force = opt_arg(&args, "force")?.unwrap_or(false);
             to_json(misc::app_check_update(force))
         }
+        "app_trigger_update" => misc::app_trigger_update(state).and_then(to_json),
 
         // ==================== api_server（网关管理） ====================
         "pool_list" => to_json(api_server_cmd::pool_list(state)),

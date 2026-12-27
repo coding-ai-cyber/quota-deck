@@ -1,8 +1,8 @@
 # QuotaDeck Docker Compose 一键部署
-# - 默认拉取 GHCR 官方多架构镜像；国内服务器可在 .env 中设置：
+# - 默认拉取 GHCR 多架构镜像（amd64 / arm64）；国内服务器可在 .env 中设置：
 #   AIWORK_IMAGE=ghcr.nju.edu.cn/coding-ai-cyber/quota-deck:latest
 # - 手动升级：docker compose pull && docker compose up -d
-# - 可选定时自动更新（需固定 AIWORK_VAULT_KEY 且挂载 ./data）：
+# - 开启网页一键在线升级 + 每日定时自动更新（需固定 AIWORK_VAULT_KEY 与 AIWORK_UPDATE_TOKEN）：
 #   docker compose --profile auto-update up -d
 services:
   quotadeck:
@@ -21,17 +21,19 @@ services:
       AIWORK_LISTEN_ADDR: 0.0.0.0:8080
       # 容器内无本机 WorkBuddy/CodeBuddy 客户端：关闭本地 quota 端口探测兜底
       AIWORK_DISABLE_LOCAL_QUOTA: "1"
-      # 管理令牌：建议显式注入（.env 中设置 AIWORK_ADMIN_TOKEN）；
-      # 留空则首启自动生成 64 位随机 token 落 /app/data/conf/admin_token
+      # 管理令牌：建议在 .env 中显式注入随机值；留空则首启自动生成落 /app/data/conf/admin_token
       AIWORK_ADMIN_TOKEN: ${AIWORK_ADMIN_TOKEN:-}
       # vault 密钥：强烈建议在 .env 中固定，容器重建/自动更新时丢失会导致已存凭据无法解密
       AIWORK_VAULT_KEY: ${AIWORK_VAULT_KEY:-}
+      # 可选：配合 auto-update profile 在网页「关于」弹窗中点击「立即在线升级」
+      AIWORK_UPDATE_TOKEN: ${AIWORK_UPDATE_TOKEN:-}
+      AIWORK_UPDATE_WEBHOOK_URL: ${AIWORK_UPDATE_WEBHOOK_URL:-http://watchtower:8080/v1/update}
     volumes:
       # 数据持久化：SQLite / conf(admin_token、vault_key) / logs
       - ./data:/app/data
     # 健康检查内置在镜像 HEALTHCHECK（curl /health，30s 间隔）
 
-  # 可选自动更新边车：默认不启动；仅在执行 `docker compose --profile auto-update up -d` 时启用
+  # 可选自动更新边车（仅内网可见，不暴露宿主机端口）；仅在执行 `--profile auto-update` 时启动
   watchtower:
     image: containrrr/watchtower:latest
     container_name: quotadeck-watchtower
@@ -41,7 +43,10 @@ services:
       TZ: Asia/Shanghai
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_CLEANUP: "true"
-      # 每天凌晨 04:00 检查一次镜像 digest，有更新则拉取并平滑重建 quotadeck
+      # 每天凌晨 04:00 定时检查镜像，同时开启仅限内网的 HTTP API 供网页点击立即升级
       WATCHTOWER_SCHEDULE: "0 0 4 * * *"
+      WATCHTOWER_HTTP_API_UPDATE: "true"
+      WATCHTOWER_HTTP_API_PERIODIC_POLLS: "true"
+      WATCHTOWER_HTTP_API_TOKEN: ${AIWORK_UPDATE_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock

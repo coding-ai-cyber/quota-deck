@@ -189,6 +189,7 @@ const UPDATE_RELEASES_API: &str =
     "https://api.github.com/repos/coding-ai-cyber/quota-deck/releases/latest";
 const UPDATE_RELEASES_WEB: &str =
     "https://github.com/coding-ai-cyber/quota-deck/releases";
+const DEFAULT_UPDATE_WEBHOOK_URL: &str = "http://watchtower:8080/v1/update";
 const UPDATE_CACHE_OK_SECS: u64 = 6 * 3600;
 const UPDATE_CACHE_ERR_SECS: u64 = 10 * 60;
 
@@ -202,6 +203,25 @@ pub struct AppUpdateInfo {
     pub published_at: Option<String>,
     pub checked_at: i64,
     pub error: Option<String>,
+    pub can_self_update: bool,
+}
+
+fn parse_self_update_config(token: Option<&str>, url: Option<&str>) -> Option<(String, String)> {
+    let tok = token?.trim();
+    if tok.is_empty() {
+        return None;
+    }
+    let raw_url = url.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(DEFAULT_UPDATE_WEBHOOK_URL);
+    if !raw_url.starts_with("http://") && !raw_url.starts_with("https://") {
+        return None;
+    }
+    Some((raw_url.to_string(), tok.to_string()))
+}
+
+fn self_update_config() -> Option<(String, String)> {
+    let tok = std::env::var("AIWORK_UPDATE_TOKEN").ok();
+    let url = std::env::var("AIWORK_UPDATE_WEBHOOK_URL").ok();
+    parse_self_update_config(tok.as_deref(), url.as_deref())
 }
 
 fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
@@ -230,6 +250,7 @@ fn update_cache() -> &'static std::sync::Mutex<Option<(std::time::Instant, AppUp
 
 /// 检查 GitHub Releases 最新版本（6 小时内存缓存，失败 10 分钟负缓存，永不阻塞/报错 500）。
 pub fn app_check_update(force: bool) -> AppUpdateInfo {
+    let can_self_update = self_update_config().is_some();
     if !force {
         if let Some((at, info)) = update_cache().lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
             let ttl = if info.error.is_some() {
@@ -238,7 +259,9 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
                 UPDATE_CACHE_OK_SECS
             };
             if at.elapsed().as_secs() < ttl {
-                return info.clone();
+                let mut cached = info.clone();
+                cached.can_self_update = can_self_update;
+                return cached;
             }
         }
     }
@@ -292,6 +315,7 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
                     published_at,
                     checked_at: now,
                     error: None,
+                    can_self_update,
                 }
             }
             Err(e) => AppUpdateInfo {
@@ -303,6 +327,7 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
                 published_at: None,
                 checked_at: now,
                 error: Some(format!("解析版本响应失败: {e}")),
+                can_self_update,
             },
         },
         Err(ureq::Error::Status(404, _)) => AppUpdateInfo {
@@ -314,6 +339,7 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
             published_at: None,
             checked_at: now,
             error: Some("仓库尚未发布 Release".into()),
+            can_self_update,
         },
         Err(e) => AppUpdateInfo {
             current_version: current,
@@ -324,6 +350,7 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
             published_at: None,
             checked_at: now,
             error: Some(format!("检查更新暂不可用: {e}")),
+            can_self_update,
         },
     };
 
@@ -331,9 +358,105 @@ pub fn app_check_update(force: bool) -> AppUpdateInfo {
     info
 }
 
+static SELF_UPDATE_RUNNING: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+struct AtomicFlagReset(&'static std::sync::atomic::AtomicBool);
+impl Drop for AtomicFlagReset {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
+
+fn trigger_update_url(
+    data_dir: &std::path::Path,
+    url: String,
+    token: String,
+    wait_ms: u64,
+) -> Result<String, String> {
+    use std::sync::atomic::Ordering;
+    use std::sync::mpsc::{self, RecvTimeoutError};
+    use std::time::Duration;
+
+    if SELF_UPDATE_RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Err("已有更新任务正在执行，请稍候…".into());
+    }
+
+    let (tx, rx) = mpsc::channel::<Result<u16, String>>();
+    let dir = data_dir.to_path_buf();
+    let spawn = std::thread::Builder::new()
+        .name("self-update".into())
+        .spawn(move || {
+            let _guard = AtomicFlagReset(&SELF_UPDATE_RUNNING);
+            crate::fs_utils::app_log(&dir, &format!("正在向自动更新服务下发升级请求: {url}"));
+            let agent = ureq::AgentBuilder::new()
+                .timeout_connect(Duration::from_secs(5))
+                .timeout_read(Duration::from_secs(120))
+                .timeout_write(Duration::from_secs(10))
+                .build();
+            let res = match agent
+                .post(&url)
+                .set("Authorization", &format!("Bearer {token}"))
+                .call()
+            {
+                Ok(r) => {
+                    let status = r.status();
+                    crate::fs_utils::app_log(&dir, &format!("自动更新服务响应: HTTP {status}"));
+                    Ok(status)
+                }
+                Err(ureq::Error::Status(code, _)) => {
+                    let msg = if code == 401 || code == 403 {
+                        format!("自动更新令牌校验失败（HTTP {code}），请核对 AIWORK_UPDATE_TOKEN")
+                    } else {
+                        format!("自动更新服务返回异常状态（HTTP {code}）")
+                    };
+                    crate::fs_utils::app_log(&dir, &msg);
+                    Err(msg)
+                }
+                Err(e) => {
+                    let msg = format!(
+                        "无法连接自动更新服务（watchtower），请确认已使用 --profile auto-update 启动：{e}"
+                    );
+                    crate::fs_utils::app_log(&dir, &msg);
+                    Err(msg)
+                }
+            };
+            let _ = tx.send(res);
+        });
+
+    if let Err(e) = spawn {
+        SELF_UPDATE_RUNNING.store(false, Ordering::Release);
+        return Err(format!("启动更新线程失败: {e}"));
+    }
+
+    // 等待短窗口以即时捕获 DNS/连接拒绝/401 鉴权错误；Watchtower 实际拉镜重启动辄 5–30s 且会停止本容器，超时即视为已成功接单
+    match rx.recv_timeout(Duration::from_millis(wait_ms)) {
+        Ok(Ok(status)) => Ok(format!("已触发自动更新检查（HTTP {status}），若有新镜像将自动拉取并重启")),
+        Ok(Err(err)) => Err(err),
+        Err(RecvTimeoutError::Timeout) => {
+            Ok("已向自动更新服务下发升级指令，正在拉取最新镜像并重启服务…".into())
+        }
+        Err(RecvTimeoutError::Disconnected) => Err("更新请求线程异常退出".into()),
+    }
+}
+
+/// 触发内网 Watchtower HTTP API 立即检查并拉取最新镜像重建本容器（仅管理员调用，URL 与 Token 仅来自服务端环境变量）。
+pub fn app_trigger_update(state: &AppState) -> Result<String, String> {
+    let (url, token) = self_update_config().ok_or_else(|| {
+        "未启用在线自动更新（请在 docker-compose 中配置 AIWORK_UPDATE_TOKEN 并使用 --profile auto-update 启动）"
+            .to_string()
+    })?;
+    trigger_update_url(&state.data_dir, url, token, 2000)
+}
+
 #[cfg(test)]
 mod update_tests {
     use super::*;
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
 
     #[test]
     fn semver_comparison_handles_v_prefix_and_ordering() {
@@ -343,5 +466,60 @@ mod update_tests {
         assert!(!is_newer_semver("2.0.0", "v2.0.0"));
         assert!(!is_newer_semver("2.1.0", "2.0.9"));
         assert!(!is_newer_semver("2.0.0", "invalid"));
+    }
+
+    #[test]
+    fn self_update_config_validates_token_and_scheme() {
+        assert!(parse_self_update_config(None, None).is_none());
+        assert!(parse_self_update_config(Some("   "), None).is_none());
+        assert!(parse_self_update_config(Some("tok"), Some("ftp://bad")).is_none());
+        assert_eq!(
+            parse_self_update_config(Some("tok"), None),
+            Some((DEFAULT_UPDATE_WEBHOOK_URL.to_string(), "tok".to_string()))
+        );
+        assert_eq!(
+            parse_self_update_config(Some(" tok "), Some(" http://127.0.0.1:8080/v1/update ")),
+            Some(("http://127.0.0.1:8080/v1/update".to_string(), "tok".to_string()))
+        );
+    }
+
+    #[test]
+    fn trigger_update_handles_auth_error_and_success() {
+        let dir = std::env::temp_dir().join(format!("qd_upd_test_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(dir.join("logs"));
+
+        // 1) 401 unauthorized returns immediate Err
+        let l1 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr1 = l1.local_addr().unwrap();
+        let h1 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l1.accept() {
+                let mut buf = [0u8; 512];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        let err = trigger_update_url(&dir, format!("http://{addr1}/v1/update"), "bad".into(), 1500)
+            .unwrap_err();
+        assert!(err.contains("401"), "unexpected err: {err}");
+        let _ = h1.join();
+
+        // 2) 200 OK returns immediate Ok
+        let l2 = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr2 = l2.local_addr().unwrap();
+        let h2 = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l2.accept() {
+                let mut buf = [0u8; 1024];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.contains("Authorization: Bearer good-tok"));
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            }
+        });
+        let ok = trigger_update_url(&dir, format!("http://{addr2}/v1/update"), "good-tok".into(), 1500)
+            .unwrap();
+        assert!(ok.contains("200"), "unexpected ok: {ok}");
+        let _ = h2.join();
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

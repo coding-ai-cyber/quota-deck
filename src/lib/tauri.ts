@@ -531,7 +531,9 @@ export const api = {
         published_at: string | null;
         checked_at: number;
         error: string | null;
+        can_self_update: boolean;
       }>('app_check_update', { force }),
+    triggerUpdate: () => invoke<string>('app_trigger_update'),
   },
   scheduler: {
     // 内置定时任务状态（key/name/time/enabled + 最近一次执行情况）

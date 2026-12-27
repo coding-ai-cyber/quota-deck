@@ -1,4 +1,5 @@
 import { type ReactNode, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { cn } from '../lib/cn';
 
@@ -131,7 +132,8 @@ export function Modal({
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
+  // Portal 到 document.body，避免被带 backdrop-filter/transform 的祖先容器（如 Sidebar）困住 fixed 定位
+  return createPortal(
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
       <div className="absolute inset-0 bg-slate-950/45 backdrop-blur-sm dark:bg-black/60" onClick={onClose} />
       <div className={`card relative z-10 w-full ${widthClass ?? (size === '2xl' ? 'max-w-[78rem]' : size === 'xl' ? 'max-w-4xl' : size === 'lg' ? 'max-w-2xl' : 'max-w-lg')} animate-pop-in p-5 shadow-soft-lg`} role="dialog" aria-modal="true">
@@ -144,7 +146,8 @@ export function Modal({
         <div className={`text-sm text-slate-600 dark:text-zinc-300 ${bodyClass ?? ''}`}>{children}</div>
         {footer && <div className="mt-5 flex justify-end gap-2">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
 

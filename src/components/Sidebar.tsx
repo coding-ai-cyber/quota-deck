@@ -11,6 +11,7 @@ import {
   SlidersHorizontal,
   Palette,
   Info,
+  ArrowUpCircle,
   Sparkles,
   Bot,
   Boxes,
@@ -145,6 +146,21 @@ export default function Sidebar({
       </nav>
 
       <div className="border-t border-slate-200/80 p-3 dark:border-zinc-800/80">
+        {updateInfo?.has_update && updateInfo.latest_version && (
+          <button
+            type="button"
+            onClick={() => setShowAbout(true)}
+            className="mb-2 flex w-full items-center justify-between gap-2 rounded-xl border border-emerald-200/90 bg-emerald-50/90 px-2.5 py-2 text-left text-xs font-medium text-emerald-700 transition hover:bg-emerald-100/80 dark:border-emerald-500/30 dark:bg-emerald-500/15 dark:text-emerald-300 dark:hover:bg-emerald-500/25"
+          >
+            <span className="flex min-w-0 items-center gap-1.5">
+              <ArrowUpCircle size={14} className="shrink-0" />
+              <span className="truncate">发现新版本 v{updateInfo.latest_version}</span>
+            </span>
+            <span className="shrink-0 rounded-md bg-emerald-600 px-1.5 py-0.5 text-[10px] font-semibold text-white dark:bg-emerald-500">
+              升级
+            </span>
+          </button>
+        )}
         <div className="flex items-center justify-between rounded-xl border border-slate-200/70 bg-slate-50/70 p-1 dark:border-zinc-800/80 dark:bg-zinc-900/60">
           <button
             onClick={() => setShowApiManager(true)}
