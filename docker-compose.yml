@@ -35,12 +35,14 @@ services:
 
   # 可选自动更新边车（仅内网可见，不暴露宿主机端口）；仅在执行 `--profile auto-update` 时启动
   watchtower:
-    image: containrrr/watchtower:latest
+    image: ${WATCHTOWER_IMAGE:-containrrr/watchtower:latest}
     container_name: quotadeck-watchtower
     profiles: ["auto-update"]
     restart: unless-stopped
     environment:
       TZ: Asia/Shanghai
+      # 兼容 Docker Engine 29+（最低要求 API 1.44，老版 Docker 可在 .env 覆盖）
+      DOCKER_API_VERSION: ${DOCKER_API_VERSION:-1.44}
       WATCHTOWER_LABEL_ENABLE: "true"
       WATCHTOWER_CLEANUP: "true"
       # 每天凌晨 04:00 定时检查镜像，同时开启仅限内网的 HTTP API 供网页点击立即升级

@@ -56,6 +56,8 @@ docker compose up -d
 ```bash
 # 在 .env 中追加（仅容器内网校验使用，不对外暴露端口）
 AIWORK_UPDATE_TOKEN=请替换为另一串随机密钥
+# 国内服务器如拉取 Docker Hub 较慢，可额外指定 Watchtower 镜像加速源：
+# WATCHTOWER_IMAGE=docker.m.daocloud.io/containrrr/watchtower:latest
 ```
 
 3. 使用 `auto-update` profile 启动：
