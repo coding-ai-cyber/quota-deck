@@ -20,9 +20,7 @@ import {
   APP_MAINTAINER,
   APP_COPYRIGHT,
   APP_DISCLAIMER,
-  LINK_GITHUB,
   LINK_REPO,
-  LINK_UPSTREAM,
   APP_VERSION,
 } from '../lib/about';
 
@@ -282,28 +280,12 @@ export default function AboutDialog({
         {/* 链接（Web 版：新窗口打开） */}
         <div className="flex flex-wrap gap-2">
           <a
-            href={LINK_GITHUB}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-          >
-            <Github size={14} /> GitHub
-          </a>
-          <a
             href={LINK_REPO}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
           >
             <Github size={14} /> QuotaDeck 仓库
-          </a>
-          <a
-            href={LINK_UPSTREAM}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium transition hover:bg-slate-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-          >
-            <ExternalLink size={14} /> 上游原项目
           </a>
         </div>
 
