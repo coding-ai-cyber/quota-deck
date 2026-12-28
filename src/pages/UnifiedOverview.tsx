@@ -313,7 +313,8 @@ export default function UnifiedOverview({
     setLoading(true);
     try {
       await refreshTraeAccounts().catch(() => {});
-      const [wb, qd, ba, ca, pf, wbRecs, qdRecs, baRecs, caRecs, logsRes, uModels] = await Promise.all([
+      const [traeTrends, wb, qd, ba, ca, pf, wbRecs, qdRecs, baRecs, caRecs, logsRes, uModels] = await Promise.all([
+        api.checkin.trends(30).catch(() => []),
         api.workbuddy.accountsList().catch(() => []),
         api.qoder.accountsList().catch(() => []),
         api.buddyai.accountsList().catch(() => []),
@@ -337,23 +338,34 @@ export default function UnifiedOverview({
 
       const okMap: Record<string, number> = {};
       const failMap: Record<string, number> = {};
-      const pushRec = (date: string | undefined, ok: boolean) => {
-        if (!date) return;
+      const pushStatus = (date: string | undefined, status: string | undefined) => {
+        if (!date || status === 'skip') return;
         const d = date.slice(0, 10);
-        if (ok) okMap[d] = (okMap[d] ?? 0) + 1;
-        else failMap[d] = (failMap[d] ?? 0) + 1;
+        if (status === 'ok' || status === 'already' || status === 'success') {
+          okMap[d] = (okMap[d] ?? 0) + 1;
+        } else {
+          failMap[d] = (failMap[d] ?? 0) + 1;
+        }
       };
+      for (const t of traeTrends) {
+        if (!t.date) continue;
+        const d = t.date.slice(0, 10);
+        const okCount = (t.ok ?? 0) + (t.already ?? 0);
+        const failCount = t.failed ?? 0;
+        if (okCount > 0) okMap[d] = (okMap[d] ?? 0) + okCount;
+        if (failCount > 0) failMap[d] = (failMap[d] ?? 0) + failCount;
+      }
       for (const r of wbRecs as Array<{ date?: string; status?: string }>) {
-        pushRec(r.date, r.status === 'ok' || r.status === 'already' || r.status === 'success');
+        pushStatus(r.date, r.status);
       }
       for (const r of qdRecs as QoderCheckinRecord[]) {
-        pushRec(r.date, r.status === 'ok' || r.status === 'already' || r.status === 'success');
+        pushStatus(r.date, r.status);
       }
       for (const r of baRecs as Array<{ date?: string; status?: string }>) {
-        pushRec(r.date, r.status === 'ok' || r.status === 'already' || r.status === 'success');
+        pushStatus(r.date, r.status);
       }
       for (const r of caRecs as Array<{ date?: string; status?: string }>) {
-        pushRec(r.date, r.status === 'ok' || r.status === 'already' || r.status === 'success');
+        pushStatus(r.date, r.status);
       }
       setDailyOk(okMap);
       setDailyFail(failMap);

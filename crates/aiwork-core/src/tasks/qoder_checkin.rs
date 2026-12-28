@@ -1364,6 +1364,13 @@ fn run_fallback(
 /// 跨账号生效。
 /// `shared`：网关运行态（gateway_shared()，None = CLI 独立进程/未注册），
 /// CREDITS 奖励增量回写 qoder_pool（见尾部回写注释）。
+/// Qoder 国际版账号判定（region=global 或 id 前缀 qg-）：官方国际版每日活动走网页会话
+/// Cookie，桌面/CLI 令牌直打 CN 域必 401；归 skip，不进重试与报警。
+fn is_global_account(acct: &Value) -> bool {
+    s_of(acct.get("region")).eq_ignore_ascii_case("global")
+        || s_of(acct.get("id")).starts_with("qg-")
+}
+
 fn process_account(
     state: &AppState,
     agent: &ureq::Agent,
@@ -1384,6 +1391,16 @@ fn process_account(
             if uid.is_empty() { aid.clone() } else { uid.chars().take(12).collect() }
         });
     let base_ev = json!({"user_id": aid, "name": name});
+    // 国际版账号无 API 签到通道：直接 skip，避免误打 CN 域必 401 并触发全天 7 轮重试
+    if is_global_account(acct) {
+        return json!({
+            "user_id": aid,
+            "name": base_ev["name"],
+            "status": "skip",
+            "fail_kind": INELIGIBLE_TAG,
+            "message": "Qoder 国际版不支持 API 自动签到（已跳过）",
+        });
+    }
     // 未满足活动资格判定（issue #223 移植）：plan 由 userinfo 回填（free | pro | pro+ |
     // teams），导入时 userinfo 失败可为空——仅显式 free 才归类 skip，空 plan 不
     // 误判（账号页刷新账号信息可回填）
@@ -1945,7 +1962,7 @@ pub fn run_checkin_round(state: &AppState, opts: &QoderCheckinOpts, emit: &mut d
     let gap_secs = crate::models::effective_checkin_gap(state.settings().qoder_checkin_gap_secs);
     let shared = crate::api_server::runtime::gateway_shared();
     for (i, acct) in accounts.iter().enumerate() {
-        if i > 0 && gap_secs > 0 {
+        if i > 0 && gap_secs > 0 && !is_global_account(acct) {
             std::thread::sleep(std::time::Duration::from_secs(gap_secs));
         }
         // 单账号失败不中断整轮（对齐 wb try/except 语义）
@@ -2017,6 +2034,15 @@ pub fn run_checkin_round(state: &AppState, opts: &QoderCheckinOpts, emit: &mut d
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn global_account_is_detected_and_skipped() {
+        assert!(is_global_account(&json!({"id": "qg-be590d2e5c53", "region": "global"})));
+        assert!(is_global_account(&json!({"id": "qg-abc", "region": "cn"})));
+        assert!(is_global_account(&json!({"id": "custom-1", "region": "GLOBAL"})));
+        assert!(!is_global_account(&json!({"id": "qd-52dd90e2f3ac", "region": "cn"})));
+        assert!(!is_global_account(&json!({"id": "qd-52dd90e2f3ac"})));
+    }
 
     #[test]
     fn daily_opts_defaults() {
