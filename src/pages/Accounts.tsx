@@ -784,23 +784,15 @@ export default function Accounts() {
                             <Zap size={14} />
                           </button>
                         )}
-                        {/* 重新 OAuth 登录：无 refresh_token / RT 失效 / RT 已过期
-                            的账号无法自动续期，定向重新授权更新凭证（后端按 uid 校验防登错）。
-                            地球图标语义=打开浏览器授权；sky 配色在全部主题上均有足够对比 */}
-                        {(!a.has_refresh_token ||
-                          a.refresh_token_invalid ||
-                          (a.refresh_token_expires_at != null &&
-                            a.refresh_token_expires_at > 0 &&
-                            a.refresh_token_expires_at <= Math.floor(Date.now() / 1000))) && (
-                          <button
-                            title="重新 OAuth 登录（浏览器授权，为该账号重新获取 JWT / refresh_token）"
-                            onClick={() => setReloginTarget(a)}
-                            disabled={rowOpUid !== null}
-                            className="btn-ghost !p-2 text-sky-600 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-sky-400 dark:hover:bg-sky-500/10"
-                          >
-                            <Globe size={14} />
-                          </button>
-                        )}
+                        {/* 重新 OAuth 登录：常驻显示，支持随时定向重新授权更新凭证（后端按 uid 校验防登错）。 */}
+                        <button
+                          title="重新 OAuth 登录（浏览器授权，为该账号重新获取 JWT / refresh_token）"
+                          onClick={() => setReloginTarget(a)}
+                          disabled={rowOpUid !== null}
+                          className="btn-ghost !p-2 text-sky-600 hover:bg-sky-50 disabled:cursor-not-allowed disabled:opacity-40 dark:text-sky-400 dark:hover:bg-sky-500/10"
+                        >
+                          <Globe size={14} />
+                        </button>
                         <button title="删除" onClick={() => void onDelete(a)} className="btn-ghost !p-2 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10">
                           <Trash2 size={14} />
                         </button>

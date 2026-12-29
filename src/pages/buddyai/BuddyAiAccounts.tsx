@@ -790,7 +790,7 @@ export default function BuddyAiAccounts() {
                   </td>
                   <td className="px-4 py-3">
                     <div className="flex justify-end gap-1">
-                      {/* 操作列：测试 → 暂停/恢复 → 重新授权(按需) → 续期 → 编辑 → 删除 */}
+                      {/* 操作列：测试 → 暂停/恢复 → 重新授权 → 续期 → 编辑 → 删除 */}
                       <button
                         className={`btn-ghost !p-2 text-emerald-600 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-500/10 ${rowOp !== null || !a.has_credential ? 'opacity-40 cursor-not-allowed' : ''}`}
                         title={rowOp === `test:${a.id}` ? '模型测试中…' : '测试该账号真实模型调用（max_tokens=1）'}
@@ -821,16 +821,14 @@ export default function BuddyAiAccounts() {
                           <PauseCircle size={14} />
                         )}
                       </button>
-                      {(a.needs_relogin || !a.has_credential) && (
-                        <button
-                          className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
-                          title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证）"
-                          disabled={oauthBusy || rowOp !== null}
-                          onClick={() => void startOauth(a)}
-                        >
-                          <Globe size={14} />
-                        </button>
-                      )}
+                      <button
+                        className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证）"
+                        disabled={oauthBusy || rowOp !== null}
+                        onClick={() => void startOauth(a)}
+                      >
+                        <Globe size={14} />
+                      </button>
                       <button
                         className={`btn-ghost !p-2 text-amber-500 hover:bg-amber-50 dark:hover:bg-amber-500/10 ${rowOp !== null ? 'opacity-40 cursor-not-allowed' : ''}`}
                         title="凭证续期（refreshToken 换新 accessToken）"

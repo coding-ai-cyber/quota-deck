@@ -1017,25 +1017,14 @@ export default function BuddyAccounts() {
                             <PauseCircle size={14} />
                           )}
                         </button>
-                        {(() => {
-                          const diag = a.id ? poolDiag.get(a.id) : undefined;
-                          const needRelogin =
-                            a.needs_relogin ||
-                            !a.has_credential ||
-                            diag?.disabled === true ||
-                            Boolean(diag?.reason?.includes('refresh_token_invalid'));
-                          if (!needRelogin) return null;
-                          return (
-                            <button
-                              title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证，自动恢复可用状态）"
-                              onClick={() => void startOauth(a)}
-                              disabled={oauthBusy || rowOpKind != null}
-                              className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOpKind != null ? 'opacity-40 cursor-not-allowed' : ''}`}
-                            >
-                              <Globe size={14} />
-                            </button>
-                          );
-                        })()}
+                        <button
+                          title="重新 OAuth 授权登录（使用同一账号登录将原位覆盖更新凭证，自动恢复可用状态）"
+                          onClick={() => void startOauth(a)}
+                          disabled={oauthBusy || rowOpKind != null}
+                          className={`btn-ghost !p-2 text-sky-600 hover:bg-sky-50 dark:text-sky-400 dark:hover:bg-sky-500/10 ${oauthBusy || rowOpKind != null ? 'opacity-40 cursor-not-allowed' : ''}`}
+                        >
+                          <Globe size={14} />
+                        </button>
                         <button
                           title={rowOpKind === 'refresh' ? '凭证续期中…' : '凭证续期（refreshToken 换新 accessToken）'}
                           onClick={() => void handleRefreshToken(a)}
