@@ -410,10 +410,21 @@ export default function UsageStatsPanel() {
     };
   }, [usage]);
 
-  const chartData = useMemo(
-    () => usage.map((d) => ({ date: d.date.slice(5), 成功: d.ok, 失败: d.errors })),
-    [usage],
-  );
+  // 补齐近 days 天连续日期，避免仅几天有数据时柱子被拉伸成大色块
+  const chartData = useMemo(() => {
+    const byDate = new Map(usage.map((d) => [d.date, d]));
+    const rows: { date: string; fullDate: string; 成功: number; 失败: number; 总计: number }[] = [];
+    for (let i = days - 1; i >= 0; i--) {
+      const dt = new Date();
+      dt.setDate(dt.getDate() - i);
+      const iso = localDateStr(dt);
+      const cur = byDate.get(iso);
+      const ok = cur?.ok ?? 0;
+      const err = cur?.errors ?? 0;
+      rows.push({ date: iso.slice(5), fullDate: iso, 成功: ok, 失败: err, 总计: ok + err });
+    }
+    return rows;
+  }, [usage, days]);
 
   // 可见池筛选按钮（custom 恒可见；隐藏应用的池筛选项隐藏）与聚合提示文案
   const visibleFilters = (Object.keys(FILTER_LABELS) as PoolFilter[]).filter(
@@ -527,22 +538,91 @@ export default function UsageStatsPanel() {
       </div>
 
       {summary.requests > 0 ? (
-        <div className="h-52 text-slate-500 dark:text-zinc-400">
+        <div className="h-56 rounded-xl border border-slate-200/60 bg-slate-50/40 px-2 pb-2 pt-3 text-slate-500 dark:border-zinc-800/80 dark:bg-zinc-950/35 dark:text-zinc-400">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={chartData} margin={{ top: 4, right: 8, bottom: 0, left: -16 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.15} vertical={false} />
-              <XAxis dataKey="date" tick={{ fill: 'currentColor', fontSize: 11 }} tickLine={false} />
-              <YAxis allowDecimals={false} tick={{ fill: 'currentColor', fontSize: 11 }} tickLine={false} />
+            <BarChart
+              data={chartData}
+              margin={{ top: 8, right: 12, bottom: 0, left: -12 }}
+              barCategoryGap={days >= 30 ? '28%' : '36%'}
+            >
+              <defs>
+                <linearGradient id="qdUsageOkGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#34d399" stopOpacity={0.95} />
+                  <stop offset="100%" stopColor="#059669" stopOpacity={0.75} />
+                </linearGradient>
+                <linearGradient id="qdUsageErrGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="0%" stopColor="#fb7185" stopOpacity={0.95} />
+                  <stop offset="100%" stopColor="#e11d48" stopOpacity={0.8} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke="currentColor" opacity={0.08} vertical={false} />
+              <XAxis
+                dataKey="date"
+                tick={{ fill: 'currentColor', fontSize: 11 }}
+                tickLine={false}
+                axisLine={false}
+                minTickGap={12}
+              />
+              <YAxis
+                allowDecimals={false}
+                tick={{ fill: 'currentColor', fontSize: 11 }}
+                tickLine={false}
+                axisLine={false}
+                tickFormatter={(v: number) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : String(v))}
+              />
               <Tooltip
-                contentStyle={{
-                  borderRadius: 8,
-                  border: '1px solid rgba(120,120,120,0.25)',
-                  fontSize: 12,
+                cursor={{ fill: 'rgba(148, 163, 184, 0.08)', radius: 6 }}
+                content={({ active, payload }) => {
+                  if (!active || !payload?.length) return null;
+                  const row = payload[0].payload as { fullDate: string; 成功: number; 失败: number; 总计: number };
+                  return (
+                    <div className="min-w-[136px] rounded-xl border border-slate-200/80 bg-white/95 px-3 py-2 text-xs shadow-lg backdrop-blur-sm dark:border-zinc-700/80 dark:bg-zinc-900/95">
+                      <div className="mb-1.5 font-mono text-[11px] font-medium text-slate-500 dark:text-zinc-400">
+                        {row.fullDate}
+                      </div>
+                      <div className="space-y-1 tabular-nums">
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300">
+                            <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                            成功
+                          </span>
+                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">{row.成功}</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-4">
+                          <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-zinc-300">
+                            <span className="h-2 w-2 rounded-full bg-rose-500" />
+                            失败
+                          </span>
+                          <span className="font-semibold text-rose-600 dark:text-rose-400">{row.失败}</span>
+                        </div>
+                        <div className="mt-1 flex items-center justify-between gap-4 border-t border-slate-100 pt-1 text-slate-500 dark:border-zinc-800 dark:text-zinc-400">
+                          <span>合计</span>
+                          <span className="font-semibold text-slate-700 dark:text-zinc-100">{row.总计}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
                 }}
               />
-              <Legend wrapperStyle={{ fontSize: 12 }} />
-              <Bar dataKey="成功" stackId="s" fill="#10b981" />
-              <Bar dataKey="失败" stackId="s" fill="#f43f5e" radius={[3, 3, 0, 0]} />
+              <Legend
+                iconType="circle"
+                iconSize={8}
+                wrapperStyle={{ fontSize: 12, paddingTop: 6 }}
+              />
+              <Bar
+                dataKey="成功"
+                stackId="s"
+                fill="url(#qdUsageOkGrad)"
+                maxBarSize={days >= 30 ? 14 : days >= 14 ? 24 : 34}
+                radius={[4, 4, 2, 2]}
+              />
+              <Bar
+                dataKey="失败"
+                stackId="s"
+                fill="url(#qdUsageErrGrad)"
+                maxBarSize={days >= 30 ? 14 : days >= 14 ? 24 : 34}
+                radius={[5, 5, 0, 0]}
+              />
             </BarChart>
           </ResponsiveContainer>
         </div>
