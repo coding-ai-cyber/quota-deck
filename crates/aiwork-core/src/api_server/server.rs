@@ -200,9 +200,14 @@ fn spawn_wb_health_probe(state: Arc<ApiSharedState>) {
                     None,
                 );
                 if let Some(p) = picked {
-                    match wb_catalog::fetch_and_replace(
+                    let upstream_uid = crate::commands::workbuddy::wb_upstream_uid_of(
                         &state.data_dir,
                         &p.uid,
+                    )
+                    .unwrap_or_else(|| p.uid.clone());
+                    match wb_catalog::fetch_and_replace(
+                        &state.data_dir,
+                        &upstream_uid,
                         &p.jwt,
                         &p.domain,
                         &p.enterprise_id,

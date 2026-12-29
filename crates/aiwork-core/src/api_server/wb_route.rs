@@ -646,6 +646,65 @@ fn detect_401_storm(state: &WbView, uid: &str, name: &str) {
     );
 }
 
+/// 连续 APISIX HTML 401 自愈刷新节流：单次仍跳过（避免瞬时风控无谓轮换 RT）；
+/// 5 分钟内连续命中 >=2 次且距上次自愈刷新 >=10 分钟时允许尝试刷新一次。
+const EDGE_401_STREAK_GAP_SECS: i64 = 300;
+const EDGE_401_REFRESH_COOLDOWN_SECS: i64 = 600;
+const EDGE_401_REFRESH_THRESHOLD: u32 = 2;
+
+#[derive(Default)]
+struct Edge401State {
+    streak: u32,
+    last_seen: i64,
+    last_refresh: i64,
+}
+
+static EDGE_401_TRACKER: std::sync::OnceLock<Mutex<HashMap<String, Edge401State>>> =
+    std::sync::OnceLock::new();
+
+fn should_attempt_401_refresh_with(
+    map: &mut HashMap<String, Edge401State>,
+    uid: &str,
+    status: u16,
+    body: &str,
+    already_refreshed: bool,
+    now: i64,
+) -> bool {
+    if status != 401 || already_refreshed {
+        return false;
+    }
+    if !is_edge_html_401(status, body) {
+        return true;
+    }
+    let st = map.entry(uid.to_string()).or_default();
+    if st.last_seen > 0 && now - st.last_seen > EDGE_401_STREAK_GAP_SECS {
+        st.streak = 0;
+    }
+    st.streak += 1;
+    st.last_seen = now;
+    if st.streak >= EDGE_401_REFRESH_THRESHOLD
+        && (st.last_refresh == 0 || now - st.last_refresh >= EDGE_401_REFRESH_COOLDOWN_SECS)
+    {
+        st.streak = 0;
+        st.last_refresh = now;
+        return true;
+    }
+    false
+}
+
+fn should_attempt_401_refresh(
+    uid: &str,
+    status: u16,
+    body: &str,
+    already_refreshed: bool,
+) -> bool {
+    let m = EDGE_401_TRACKER.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = safe_lock(m);
+    let now = now_ts();
+    guard.retain(|_, st| now - st.last_seen < EDGE_401_REFRESH_COOLDOWN_SECS * 2);
+    should_attempt_401_refresh_with(&mut guard, uid, status, body, already_refreshed, now)
+}
+
 // ==================== 审核模板映射热更新（T2.1） ====================
 
 /// 每请求读取外置映射表（fs_utils::read_json_cached：mtime+size 线程安全缓存，
@@ -2703,9 +2762,9 @@ pub(crate) fn run_wb_stream(
                             continue;
                         }
                         RetryAction::SwitchKey => {
-                            // T2.6：401 → 刷新一次凭证后同号重试（每账号每请求一次）
-                            // 边缘 HTML 401 不触发刷新（否则无谓轮换 RT），交由下方按可重试换号
-                            if status == 401 && !refreshed.contains(&picked.uid) && !is_edge_html_401(status, &resp_body) {
+                            // T2.6：401 → JSON 401 立即刷新一次；边缘 HTML 401 单次跳过，
+                            // 连续命中 ≥2 次时按 10 分钟节流尝试自愈刷新（防死循环 401）
+                            if should_attempt_401_refresh(&picked.uid, status, &resp_body, refreshed.contains(&picked.uid)) {
                                 refreshed.insert(picked.uid.clone());
                                 match wb_upstream::refresh_access_token_for(&state.data_dir, &picked.uid, Some(&creds.token), state.buddy_ai) {
                                     Ok(new_token) => {
@@ -3438,7 +3497,7 @@ pub(crate) fn wb_aggregate_core(
                             continue;
                         }
                         RetryAction::SwitchKey => {
-                            if status == 401 && !refreshed.contains(&picked.uid) && !is_edge_html_401(status, &resp_body) {
+                            if should_attempt_401_refresh(&picked.uid, status, &resp_body, refreshed.contains(&picked.uid)) {
                                 refreshed.insert(picked.uid.clone());
                                 match wb_upstream::refresh_access_token_for(&state.data_dir, &picked.uid, Some(&creds.token), state.buddy_ai) {
                                     Ok(new_token) => {
@@ -3916,7 +3975,7 @@ pub async fn wb_tool_exec_chat(
                                 continue;
                             }
                             RetryAction::SwitchKey => {
-                                if status == 401 && !refreshed.contains(&picked.uid) && !is_edge_html_401(status, &resp_body) {
+                                if should_attempt_401_refresh(&picked.uid, status, &resp_body, refreshed.contains(&picked.uid)) {
                                     refreshed.insert(picked.uid.clone());
                                     match wb_upstream::refresh_access_token_for(&state.data_dir, &picked.uid, Some(&creds.token), state.buddy_ai) {
                                         Ok(new_token) => {
@@ -4295,6 +4354,30 @@ mod tests {
             classify_wb_http_error(401, r#"{"code":401,"message":"token expired"}"#),
             ErrKind::SessionDead
         ));
+    }
+
+    #[test]
+    fn edge_html_401_self_heals_after_streak_with_cooldown() {
+        let html = "<html><head><title>401 Authorization Required</title></head><body><p><em>Powered by APISIX</em></p></body></html>";
+        let json = r#"{"code":401,"message":"token expired"}"#;
+        let mut m = HashMap::new();
+        let uid = "wb-test";
+        // 非 401 与同请求已刷新直接 false；JSON 401 始终允许立即刷新
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 429, html, false, 1000));
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, json, true, 1000));
+        assert!(should_attempt_401_refresh_with(&mut m, uid, 401, json, false, 1000));
+        // 边缘 HTML 401：第 1 次跳过；5 分钟内第 2 次触发自愈刷新
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1000));
+        assert!(should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1060));
+        // 10 分钟冷却内不再重复轮换 RT
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1120));
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1200));
+        // 超过 10 分钟冷却且连击重置：需要再次连续 2 次才触发
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1700));
+        assert!(should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 1760));
+        // 隔开超过 5 分钟的单次零星 HTML 401 不累积
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 2400));
+        assert!(!should_attempt_401_refresh_with(&mut m, uid, 401, html, false, 2750));
     }
 
     /// 池耗尽/取号失败 Responses 错误帧字段集：官方 SDK Response 模型对
