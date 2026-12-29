@@ -663,11 +663,48 @@ pub fn pool_status() -> Vec<PoolStatus> {
     }
 }
 
+/// 把运行期「账号 × 模型级冷却」表（am_cooldown）按 uid 附着到 PoolStatus 列表，
+/// 仅保留 until > now 的生效项并按模型名排序（供账号管理页直接展示冻结状态与解冻时间）。
+fn attach_model_cooldowns(
+    list: &mut [PoolStatus],
+    map: &std::collections::HashMap<(String, String), i64>,
+    now: i64,
+) {
+    let mut by_uid: std::collections::HashMap<&str, Vec<crate::models::AccountModelCooldown>> =
+        std::collections::HashMap::new();
+    for ((uid, model), &until) in map {
+        if until > now {
+            by_uid
+                .entry(uid.as_str())
+                .or_default()
+                .push(crate::models::AccountModelCooldown {
+                    model: model.clone(),
+                    until,
+                });
+        }
+    }
+    for row in list.iter_mut() {
+        if let Some(mut cds) = by_uid.remove(row.uid.as_str()) {
+            cds.sort_by(|a, b| a.model.cmp(&b.model));
+            row.model_cooldowns = cds;
+        }
+    }
+}
+
 /// 返回运行中 WB 池的实时状态（F-77⑤ 可观测：含 per-account inflight 在途计数）；
 /// 网关未注册时返回空数组
 pub fn wb_pool_status() -> Vec<PoolStatus> {
     match crate::api_server::runtime::gateway_shared() {
-        Some(shared) => shared.wb_pool.status_list(),
+        Some(shared) => {
+            let mut list = shared.wb_pool.status_list();
+            let now = chrono::Utc::now().timestamp();
+            let map = shared
+                .wb_account_model_cooldowns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            attach_model_cooldowns(&mut list, &map, now);
+            list
+        }
         None => vec![],
     }
 }
@@ -708,7 +745,16 @@ pub fn qoder_pool_status() -> Vec<PoolStatus> {
 /// 网关未注册时返回空数组
 pub fn buddy_ai_pool_status() -> Vec<PoolStatus> {
     match crate::api_server::runtime::gateway_shared() {
-        Some(shared) => shared.buddy_ai_pool.status_list(),
+        Some(shared) => {
+            let mut list = shared.buddy_ai_pool.status_list();
+            let now = chrono::Utc::now().timestamp();
+            let map = shared
+                .buddy_ai_account_model_cooldowns
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            attach_model_cooldowns(&mut list, &map, now);
+            list
+        }
         None => vec![],
     }
 }
@@ -2549,5 +2595,25 @@ mod wb_fingerprint_pairing_tests {
                 "wb_strategy 输入 = {strat:?} 两侧装配指纹不一致"
             );
         }
+    }
+
+    #[test]
+    fn attach_model_cooldowns_filters_expired_and_sorts() {
+        let pool = ApiPool::new();
+        pool.sync_from_wb(&[acc("u1", "t1", false), acc("u2", "t2", false)], &["u1".into(), "u2".into()]);
+        let mut list = pool.status_list();
+        let mut map = std::collections::HashMap::new();
+        map.insert(("u1".to_string(), "glm-5.3".to_string()), 2000);
+        map.insert(("u1".to_string(), "deepseek-v4.1-flash".to_string()), 3000);
+        map.insert(("u1".to_string(), "expired-model".to_string()), 999);
+        map.insert(("u2".to_string(), "old-model".to_string()), 1000);
+        super::attach_model_cooldowns(&mut list, &map, 1000);
+        let u1 = list.iter().find(|r| r.uid == "u1").unwrap();
+        let u2 = list.iter().find(|r| r.uid == "u2").unwrap();
+        assert_eq!(u1.model_cooldowns.len(), 2);
+        assert_eq!(u1.model_cooldowns[0].model, "deepseek-v4.1-flash");
+        assert_eq!(u1.model_cooldowns[0].until, 3000);
+        assert_eq!(u1.model_cooldowns[1].model, "glm-5.3");
+        assert!(u2.model_cooldowns.is_empty());
     }
 }

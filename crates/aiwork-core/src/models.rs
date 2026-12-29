@@ -954,6 +954,13 @@ impl Default for ApiPoolFile {
     }
 }
 
+/// 单账号 × 单模型运行期冷却项（am_cooldown：SoftRate/429 只锁该模型，不锁整号）
+#[derive(Serialize, Clone, Debug, PartialEq, Eq)]
+pub struct AccountModelCooldown {
+    pub model: String,
+    pub until: i64,
+}
+
 /// 池中单个账号的运行时状态（给 /status 和前端使用）
 #[derive(Serialize, Clone)]
 pub struct PoolStatus {
@@ -987,6 +994,9 @@ pub struct PoolStatus {
     /// refresh_token 是否已判定失效（F-78 批次 3：前端展示「Token 失效」徽标）
     #[serde(default)]
     pub refresh_invalid: bool,
+    /// 当前生效的账号×模型级冷却列表（仅 WB / buddy-ai 填充；按 model 排序）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_cooldowns: Vec<AccountModelCooldown>,
 }
 
 /// API 服务整体状态（给前端用）

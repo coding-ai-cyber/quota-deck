@@ -1833,6 +1833,7 @@ impl ApiPool {
                 state: e.state_str(now).to_string(),
                 inflight: inflight.get(&e.uid).copied().unwrap_or(0),
                 refresh_invalid: e.refresh_invalid,
+                model_cooldowns: Vec::new(),
             })
             .collect();
         out.sort_by(|a, b| a.uid.cmp(&b.uid));

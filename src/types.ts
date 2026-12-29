@@ -701,6 +701,8 @@ export interface PoolStatus {
   inflight?: number;
   /** refresh_token 是否已判定失效（F-78 批次 3：展示「Token 失效」徽标，需重新 OAuth 登录） */
   refresh_invalid?: boolean;
+  /** 当前生效的账号×模型级冷却列表（仅 WB / buddy-ai 填充；按模型名排序） */
+  model_cooldowns?: { model: string; until: number }[];
 }
 
 /** WB 池逐账号诊断（issue #278 P0-2）：wb_pool_diagnose 命令返回项。
