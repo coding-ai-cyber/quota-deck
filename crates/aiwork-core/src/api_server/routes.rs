@@ -3152,21 +3152,33 @@ fn stream_chat(state: Arc<ApiSharedState>, body_vec: Vec<u8>, model: String, str
                             RetryAction::Fatal => {
                                 // 不冷却：请求本身问题（换号无意义），终止并透传上游错误体
                                 let msg = format!("upstream {} error: {}", status, safe_slice(&resp_body, 300));
-                                // 终态记账补齐（审查问题6，对齐 wb_route Fatal F3 口径）：
-                                // Fatal 是请求终局，此前仅 log_request 导致用量统计页缺口
-                                state.record_usage(
-                                    false, &model, &picked.uid, &key_id, false, stream,
-                                    start_ts.elapsed().as_millis() as u64, 0, 0,
-                                );
+                                let duration_ms = start_ts.elapsed().as_millis() as u64;
                                 state.logger.log_request(
                                     "trae", "POST", proto.log_path(), &model, stream,
-                                    status, &picked.uid, start_ts.elapsed().as_millis() as u64,
+                                    status, &picked.uid, duration_ms,
                                     &key_name, &state.pool.name_of(&picked.uid),
                                     Some(&msg),
                                 );
                                 if state.debug_enabled.load(std::sync::atomic::Ordering::Relaxed) {
                                     state.logger.log_debug(&picked.uid, &converted, Some(resp_body.as_bytes()), status, Some(&msg));
                                 }
+                                // 偶发 403 access_rejected [U002]：若存在跨池 fallback（非显式 trae/ 锁定），
+                                // 无痕移交到下一候选池（buddy/buddy-ai），避免直接甩 403 给客户端；
+                                // 移交成功由接收池落终态用量，避免双记账。
+                                if should_handoff_u002(status, &resp_body, !fallback.is_empty()) && !tx.is_closed() {
+                                    if super::cross_pool::continue_stream_on_next_pool(
+                                        &state, "trae", &fallback, &body_vec, proto, &key_id,
+                                        &chat_id, &tx, guard, &std::collections::HashSet::new(), start_ts,
+                                    ) {
+                                        return;
+                                    }
+                                }
+                                // 终态记账补齐（审查问题6，对齐 wb_route Fatal F3 口径）：
+                                // Fatal 是请求终局，此前仅 log_request 导致用量统计页缺口
+                                state.record_usage(
+                                    false, &model, &picked.uid, &key_id, false, stream,
+                                    duration_ms, 0, 0,
+                                );
                                 send_stream_error(&tx, proto, status as i64, &msg);
                                 return;
                             }
@@ -3857,21 +3869,40 @@ async fn run_trae_aggregate_inner(
                             RetryAction::Fatal => {
                                 // 不冷却：请求本身问题（换号无意义），终止并透传上游错误体
                                 let msg = format!("upstream {} error: {}", status, safe_slice(&resp_body, 300));
-                                // 终态记账补齐（审查问题6，对齐流式路径/wb/qoder Fatal 口径）：
-                                // Fatal 是请求终局，此前仅 log_request 导致用量统计页缺口
-                                state.record_usage(
-                                    false, &model, &picked.uid, &key_id, false, stream,
-                                    start_ts.elapsed().as_millis() as u64, 0, 0,
-                                );
+                                let duration_ms = start_ts.elapsed().as_millis() as u64;
                                 state.logger.log_request(
                                     "trae", "POST", proto.log_path(), &model, stream,
-                                    status, &picked.uid, start_ts.elapsed().as_millis() as u64,
+                                    status, &picked.uid, duration_ms,
                                     &key_name, &state.pool.name_of(&picked.uid),
                                     Some(&msg),
                                 );
                                 if state.debug_enabled.load(std::sync::atomic::Ordering::Relaxed) {
                                     state.logger.log_debug(&picked.uid, &converted, Some(resp_body.as_bytes()), status, Some(&msg));
                                 }
+                                if should_handoff_u002(status, &resp_body, !fallback.is_empty()) {
+                                    if let TraeAggregateSink::Sse { tx } = &sink {
+                                        if !tx.is_closed() {
+                                            let chat_id = match proto {
+                                                Protocol::OpenAi => format!("chatcmpl-{}", now_ts()),
+                                                Protocol::OpenAiText => format!("cmpl-{}", now_ts()),
+                                                Protocol::Anthropic => format!("msg_{}", now_ts()),
+                                                Protocol::Responses => format!("resp_{}", now_ts()),
+                                            };
+                                            if super::cross_pool::continue_stream_on_next_pool(
+                                                &state, "trae", &fallback, &body_vec, proto, &key_id,
+                                                &chat_id, tx, guard, &std::collections::HashSet::new(), start_ts,
+                                            ) {
+                                                return Err(AggregateFail::Transferred);
+                                            }
+                                        }
+                                    }
+                                }
+                                // 终态记账补齐（审查问题6，对齐流式路径/wb/qoder Fatal 口径）：
+                                // Fatal 是请求终局，此前仅 log_request 导致用量统计页缺口
+                                state.record_usage(
+                                    false, &model, &picked.uid, &key_id, false, stream,
+                                    duration_ms, 0, 0,
+                                );
                                 // Sse 出口（伪流式）：HTTP 200 已发出，内核内错误帧收尾
                                 // 防静默断流（口径同 wb_route Sse Fatal）
                                 if let TraeAggregateSink::Sse { tx } = &sink {
@@ -4418,6 +4449,11 @@ fn agent_request_builder(
         .set("x-helios", &helios_header_value(trace_id))
         .set("x-medusa", &medusa_header_value(request_id))
         .set("referer", referer)
+}
+
+/// 仅当 Trae 命中 403 access_rejected [U002] 且存在跨池 fallback（非显式 trae/ 锁定）时移交下一池
+fn should_handoff_u002(status: u16, body: &str, has_fallback: bool) -> bool {
+    status == 403 && has_fallback && is_access_rejected_error(body)
 }
 
 /// X-Helios 头值派生（issue #314）：`1:<trace>` 形态，trae_agent 探针同口径复用
@@ -4999,6 +5035,15 @@ mod tests {
             "mach",
         );
         assert_eq!(short.header("x-helios"), Some("1:00-short"));
+    }
+
+    #[test]
+    fn u002_handoff_gate() {
+        let u002 = r#"{"code":4011,"message":"access_rejected [U002]"}"#;
+        assert!(should_handoff_u002(403, u002, true));
+        assert!(!should_handoff_u002(403, u002, false), "显式 trae/ 锁定或无 fallback 不移交");
+        assert!(!should_handoff_u002(400, u002, true), "非 403 不移交");
+        assert!(!should_handoff_u002(403, r#"{"code":403,"message":"forbidden"}"#, true));
     }
 
     #[test]
