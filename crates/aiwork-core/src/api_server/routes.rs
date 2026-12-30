@@ -2582,6 +2582,8 @@ fn stream_chat(state: Arc<ApiSharedState>, body_vec: Vec<u8>, model: String, str
         let mut empty_hits: usize = 0;
         // 传输掐断计数：与空完成分开归因，耗尽时用于修正 "no healthy account" 文案
         let mut cut_hits: usize = 0;
+        // 超大出站包跳过 Trae 直接跨池移交（去重后仍 > TRAE_MAX_OUTBOUND_BYTES）
+        let mut oversized_skip_bytes: Option<usize> = None;
         // 11128 诊断样本按请求去重（换号轮换重复命中不重复打样）
         let mut last_11128_sample: Option<String> = None;
         // 指纹清洗（issue #57）：请求级快照（对齐 wb_route）——11128 强制开启后
@@ -2706,6 +2708,10 @@ fn stream_chat(state: Arc<ApiSharedState>, body_vec: Vec<u8>, model: String, str
             // 别名正向改写已前移到轮换循环外（见循环顶注记），此处仅级联净化逆映射
             if let Some(m) = super::payload::sanitize_dedupe_tool_names(&mut converted) {
                 super::payload::merge_tool_reverse_into_alias(&mut tool_alias, m);
+            }
+            if should_skip_trae_oversized(converted.len(), !fallback.is_empty()) {
+                oversized_skip_bytes = Some(converted.len());
+                break;
             }
             // 残指纹自检（issue #122 方案 C3）：改写后首条 system 仍命中已知特征词
             // → debug 日志（按请求去重），提示模板表需经 UI「指纹清洗」tab 热更新
@@ -3190,6 +3196,30 @@ fn stream_chat(state: Arc<ApiSharedState>, body_vec: Vec<u8>, model: String, str
 
         // 所有账号不可用（空完成/传输掐断主导 → 明示对应归因，否则维持原文案）
         let duration_ms = start_ts.elapsed().as_millis() as u64;
+        if let Some(nbytes) = oversized_skip_bytes {
+            state.logger.log_sched_event(&format!(
+                "trae_oversized_handoff bytes={} limit={} → 跳过 Trae 直转 fallback 池",
+                nbytes, TRAE_MAX_OUTBOUND_BYTES
+            ));
+            if !tx.is_closed() {
+                let ok = super::cross_pool::continue_stream_on_next_pool(
+                    &state, "trae", &fallback, &body_vec, proto, &key_id, &chat_id, &tx, guard,
+                    &std::collections::HashSet::new(), start_ts,
+                );
+                if ok { return; }
+            }
+            let msg = format!(
+                "trae outbound body {} bytes exceeds {} limit and no fallback pool succeeded",
+                nbytes, TRAE_MAX_OUTBOUND_BYTES
+            );
+            state.logger.log_request(
+                "trae", "POST", proto.log_path(), &model, stream, 503, "none", duration_ms,
+                &key_name, "", Some(&msg),
+            );
+            state.record_usage(false, &model, "none", &key_id, false, true, duration_ms, 0, 0);
+            send_stream_error(&tx, proto, 503, &msg);
+            return;
+        }
         let (healthy_total, _) = state.pool.selectable_stats_in(None, false);
         let (hard_credit_cnt, _) = state.pool.hard_credit_stats();
         let (exhaust_msg, exhaust_tag) = exhaust_message_with_transport_cut(
@@ -3410,6 +3440,8 @@ async fn run_trae_aggregate_inner(
         let mut empty_hits: usize = 0;
         // 传输掐断计数：与空完成分开归因，耗尽时用于修正 "no healthy account" 文案
         let mut cut_hits: usize = 0;
+        // 超大出站包跳过 Trae 直接跨池移交（仅 SSE 伪流式出口支持无痕移交）
+        let mut oversized_skip_bytes: Option<usize> = None;
         // 11128 诊断样本按请求去重（换号轮换重复命中不重复打样）
         let mut last_11128_sample: Option<String> = None;
         // 指纹清洗（issue #57）：请求级快照（对齐 wb_route）——11128 强制开启后
@@ -3513,6 +3545,12 @@ async fn run_trae_aggregate_inner(
             // 别名正向改写已前移到轮换循环外（见循环顶注记），此处仅级联净化逆映射
             if let Some(m) = super::payload::sanitize_dedupe_tool_names(&mut converted) {
                 super::payload::merge_tool_reverse_into_alias(&mut tool_alias, m);
+            }
+            if matches!(&sink, TraeAggregateSink::Sse { .. })
+                && should_skip_trae_oversized(converted.len(), !fallback.is_empty())
+            {
+                oversized_skip_bytes = Some(converted.len());
+                break;
             }
             // 残指纹自检（issue #122 方案 C3）：改写后首条 system 仍命中已知特征词
             // → debug 日志（按请求去重），提示模板表需经 UI「指纹清洗」tab 热更新
@@ -3917,6 +3955,41 @@ async fn run_trae_aggregate_inner(
         }
 
         let duration_ms = start_ts.elapsed().as_millis() as u64;
+        if let Some(nbytes) = oversized_skip_bytes {
+            state.logger.log_sched_event(&format!(
+                "trae_oversized_handoff bytes={} limit={} → 跳过 Trae 直转 fallback 池",
+                nbytes, TRAE_MAX_OUTBOUND_BYTES
+            ));
+            if let TraeAggregateSink::Sse { tx } = &sink {
+                if !tx.is_closed() {
+                    let chat_id = match proto {
+                        Protocol::OpenAi => format!("chatcmpl-{}", now_ts()),
+                        Protocol::OpenAiText => format!("cmpl-{}", now_ts()),
+                        Protocol::Anthropic => format!("msg_{}", now_ts()),
+                        Protocol::Responses => format!("resp_{}", now_ts()),
+                    };
+                    if super::cross_pool::continue_stream_on_next_pool(
+                        &state, "trae", &fallback, &body_vec, proto, &key_id, &chat_id, tx,
+                        guard, &std::collections::HashSet::new(), start_ts,
+                    ) {
+                        return Err(AggregateFail::Transferred);
+                    }
+                }
+            }
+            let msg = format!(
+                "trae outbound body {} bytes exceeds {} limit and no fallback pool succeeded",
+                nbytes, TRAE_MAX_OUTBOUND_BYTES
+            );
+            state.logger.log_request(
+                "trae", "POST", proto.log_path(), &model, stream, 503, "none", duration_ms,
+                &key_name, "", Some(&msg),
+            );
+            state.record_usage(false, &model, "none", &key_id, false, stream, duration_ms, 0, 0);
+            if let TraeAggregateSink::Sse { tx } = &sink {
+                send_trae_pseudo_error_frame(tx, proto, 503, &msg);
+            }
+            return Err(AggregateFail::Upstream(503, msg));
+        }
         // 轮换耗尽收尾：空完成/传输掐断主导 → 明示对应归因，否则维持原文案
         let (healthy_total, _) = state.pool.selectable_stats_in(None, false);
         let (hard_credit_cnt, _) = state.pool.hard_credit_stats();
@@ -4449,6 +4522,14 @@ fn agent_request_builder(
         .set("x-helios", &helios_header_value(trace_id))
         .set("x-medusa", &medusa_header_value(request_id))
         .set("referer", referer)
+}
+
+/// Trae agent-v3 网关实测请求体硬上限约 512 KiB（524,288B，traework2api-panel#46）；
+/// 留 ~8KB 余量，去重后仍超出且有跨池 fallback 时直接跳过 Trae，省掉 5s+ 的 403 等待。
+const TRAE_MAX_OUTBOUND_BYTES: usize = 516_000;
+
+fn should_skip_trae_oversized(body_len: usize, has_fallback: bool) -> bool {
+    has_fallback && body_len > TRAE_MAX_OUTBOUND_BYTES
 }
 
 /// 仅当 Trae 命中 403 access_rejected [U002] 且存在跨池 fallback（非显式 trae/ 锁定）时移交下一池
@@ -5044,6 +5125,13 @@ mod tests {
         assert!(!should_handoff_u002(403, u002, false), "显式 trae/ 锁定或无 fallback 不移交");
         assert!(!should_handoff_u002(400, u002, true), "非 403 不移交");
         assert!(!should_handoff_u002(403, r#"{"code":403,"message":"forbidden"}"#, true));
+    }
+
+    #[test]
+    fn oversized_skip_gate() {
+        assert!(!should_skip_trae_oversized(TRAE_MAX_OUTBOUND_BYTES, true));
+        assert!(should_skip_trae_oversized(TRAE_MAX_OUTBOUND_BYTES + 1, true));
+        assert!(!should_skip_trae_oversized(TRAE_MAX_OUTBOUND_BYTES + 1, false), "显式 trae/ 锁定不跳过");
     }
 
     #[test]
