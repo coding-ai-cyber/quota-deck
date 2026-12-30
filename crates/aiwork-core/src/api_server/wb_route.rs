@@ -312,15 +312,48 @@ pub(crate) fn account_model_cooling_remaining(
 }
 
 /// 成功请求后清除账号×模型冷却对（与 clear_model_failure 同触发点）
+/// 单账号×模型冷却原因侧表（仅标记非默认原因，如 "edge_401"；不改 ApiSharedState 字段）
+static AM_COOLDOWN_REASONS: std::sync::OnceLock<Mutex<HashMap<(bool, String, String), &'static str>>> =
+    std::sync::OnceLock::new();
+
+fn am_cooldown_reason_map() -> &'static Mutex<HashMap<(bool, String, String), &'static str>> {
+    AM_COOLDOWN_REASONS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn set_am_cooldown_reason(buddy_ai: bool, uid: &str, model: &str, reason: Option<&'static str>) {
+    let mut map = safe_lock(am_cooldown_reason_map());
+    let key = (buddy_ai, uid.to_string(), model.to_string());
+    match reason {
+        Some(r) => {
+            map.insert(key, r);
+        }
+        None => {
+            map.remove(&key);
+        }
+    }
+}
+
+pub(crate) fn get_am_cooldown_reason(buddy_ai: bool, uid: &str, model: &str) -> Option<&'static str> {
+    safe_lock(am_cooldown_reason_map())
+        .get(&(buddy_ai, uid.to_string(), model.to_string()))
+        .copied()
+}
+
+fn clear_am_cooldown_reasons_for(buddy_ai: bool, uid: &str) {
+    safe_lock(am_cooldown_reason_map()).retain(|(b, u, _), _| !(*b == buddy_ai && u == uid));
+}
+
 pub(crate) fn clear_account_model_cooldown(state: &WbView, uid: &str, model: &str) {
     safe_lock(&state.route_account_model_cooldowns())
         .remove(&(uid.to_string(), model.to_string()));
+    set_am_cooldown_reason(state.buddy_ai, uid, model, None);
 }
 
 /// 清空指定账号的全部账号×模型冷却（账号级禁用/凭证失效等场景调用）
 pub(crate) fn clear_account_model_cooldowns_for(state: &WbView, uid: &str) {
     let mut map = safe_lock(&state.route_account_model_cooldowns());
     map.retain(|k, _| k.0 != uid);
+    clear_am_cooldown_reasons_for(state.buddy_ai, uid);
 }
 
 /// 从限额文案解析精确恢复时刻（agent2api parse_quota_reset_at 同源语义）：
@@ -549,6 +582,18 @@ pub(crate) fn note_wb_error(
     upstream_msg: Option<&str>,
     retry_after_secs: Option<u64>,
 ) {
+    note_wb_error_with_reason(state, uid, model, kind, upstream_msg, retry_after_secs, None);
+}
+
+pub(crate) fn note_wb_error_with_reason(
+    state: &WbView,
+    uid: &str,
+    model: &str,
+    kind: ErrKind,
+    upstream_msg: Option<&str>,
+    retry_after_secs: Option<u64>,
+    am_reason: Option<&'static str>,
+) {
     if kind == ErrKind::None {
         return;
     }
@@ -566,16 +611,19 @@ pub(crate) fn note_wb_error(
             })
             .unwrap_or_else(|| now_ts() + kind.cooldown_duration().as_secs() as i64);
         note_account_model_cooldown(state, uid, model, unfreeze);
+        set_am_cooldown_reason(state.buddy_ai, uid, model, am_reason);
+        let log_kind = am_reason.unwrap_or("soft_rate");
         // 有意不进 note_error_until → 不计 e.failures（审查确认的取舍）：429 是
         // 模型维度限流而非账号质量问题，成功率因子（weighted_score）不应惩罚账号；
         // 补 F-80 风格观测行（审查问题 3）：账号级冷却不再落 account cooldown 日志，
-        // 429 限流事件须可从 app.log 回答「该账号对该模型为何不可用/何时解冻」
+        // 限流/边缘 401 事件须可从 app.log 回答「该账号对该模型为何不可用/何时解冻」
         state.logger.log_sched_event(&format!(
-            "account cooldown: pool={} acct-model uid={} model={} kind=soft_rate \
+            "account cooldown: pool={} acct-model uid={} model={} kind={} \
              action=am_cooldown secs={} until={}",
             state.pool_label(),
             uid,
             model,
+            log_kind,
             unfreeze - now_ts(),
             unfreeze,
         ));
@@ -2776,6 +2824,10 @@ pub(crate) fn run_wb_stream(
                                         continue;
                                     }
                                     Err(e) => {
+                                        crate::fs_utils::app_log(
+                                            &state.data_dir,
+                                            &format!("[wb-refresh] pool={} uid={} err={}", state.pool_label(), picked.uid, e),
+                                        );
                                         *safe_lock(&state.last_error) =
                                             Some(format!("wb refresh uid={} err={}", picked.uid, e));
                                         // 他方进程刷新中（≠真实刷新失败）：本轮直接换号，不走
@@ -2810,8 +2862,9 @@ pub(crate) fn run_wb_stream(
                                 // issue #206：SoftRate 记账号×模型冷却对（不钉账号级 until）；
                                 // 其余类别维持既有账号级/模型级分账
                                 let upstream = upstream_msg(&resp_body);
-                                note_wb_error(state, &picked.uid, model, kind,
-                                    upstream.as_deref(), retry_after);
+                                let am_reason = if is_edge_html_401(status, &resp_body) { Some("edge_401") } else { None };
+                                note_wb_error_with_reason(state, &picked.uid, model, kind,
+                                    upstream.as_deref(), retry_after, am_reason);
                             }
                             *safe_lock(&state.last_error) = Some(format!(
                                 "wb uid={} status={} body={}",
@@ -3509,6 +3562,10 @@ pub(crate) fn wb_aggregate_core(
                                         continue;
                                     }
                                     Err(e) => {
+                                        crate::fs_utils::app_log(
+                                            &state.data_dir,
+                                            &format!("[wb-refresh] pool={} uid={} err={}", state.pool_label(), picked.uid, e),
+                                        );
                                         *safe_lock(&state.last_error) =
                                             Some(format!("wb refresh uid={} err={}", picked.uid, e));
                                         // 他方进程刷新中：本轮换号且不走 note_error（防瞬时
@@ -3538,8 +3595,9 @@ pub(crate) fn wb_aggregate_core(
                                 // issue #206：SoftRate 记账号×模型冷却对（不钉账号级 until）；
                                 // 其余类别维持既有账号级/模型级分账（口径同流式路径）
                                 let upstream = upstream_msg(&resp_body);
-                                note_wb_error(&state, &picked.uid, &model, kind,
-                                    upstream.as_deref(), retry_after);
+                                let am_reason = if is_edge_html_401(status, &resp_body) { Some("edge_401") } else { None };
+                                note_wb_error_with_reason(&state, &picked.uid, &model, kind,
+                                    upstream.as_deref(), retry_after, am_reason);
                             }
                             *safe_lock(&state.last_error) =
                                 Some(format!("wb uid={} status={}", picked.uid, status));
@@ -3987,6 +4045,10 @@ pub async fn wb_tool_exec_chat(
                                             continue;
                                         }
                                         Err(e) => {
+                                            crate::fs_utils::app_log(
+                                                &state.data_dir,
+                                                &format!("[wb-refresh] pool={} uid={} err={}", state.pool_label(), picked.uid, e),
+                                            );
                                             *safe_lock(&state.last_error) = Some(format!(
                                                 "wb-toolexec refresh uid={} err={}",
                                                 picked.uid, e
@@ -4025,8 +4087,9 @@ pub async fn wb_tool_exec_chat(
                                     // issue #206：SoftRate 记账号×模型冷却对（不钉账号级 until）；
                                     // 其余类别维持既有账号级/模型级分账（口径同流式路径）
                                     let upstream = upstream_msg(&resp_body);
-                                    note_wb_error(&state, &picked.uid, &model, kind,
-                                        upstream.as_deref(), retry_after);
+                                    let am_reason = if is_edge_html_401(status, &resp_body) { Some("edge_401") } else { None };
+                                    note_wb_error_with_reason(&state, &picked.uid, &model, kind,
+                                        upstream.as_deref(), retry_after, am_reason);
                                 }
                                 break Err(format!("upstream {} error: {}", status, safe_slice(&resp_body, 200)));
                             }
@@ -4354,6 +4417,21 @@ mod tests {
             classify_wb_http_error(401, r#"{"code":401,"message":"token expired"}"#),
             ErrKind::SessionDead
         ));
+    }
+
+    #[test]
+    fn am_cooldown_reason_tracks_and_clears() {
+        let uid = "wb-reason-test-uid";
+        let m = "deepseek-v4.1-flash";
+        set_am_cooldown_reason(false, uid, m, Some("edge_401"));
+        assert_eq!(get_am_cooldown_reason(false, uid, m), Some("edge_401"));
+        assert_eq!(get_am_cooldown_reason(true, uid, m), None);
+        // 后续真实 429（None）覆盖清掉旧 edge_401 标记
+        set_am_cooldown_reason(false, uid, m, None);
+        assert_eq!(get_am_cooldown_reason(false, uid, m), None);
+        set_am_cooldown_reason(false, uid, m, Some("edge_401"));
+        clear_am_cooldown_reasons_for(false, uid);
+        assert_eq!(get_am_cooldown_reason(false, uid, m), None);
     }
 
     #[test]

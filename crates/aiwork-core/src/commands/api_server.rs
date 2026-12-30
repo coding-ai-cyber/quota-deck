@@ -669,6 +669,7 @@ fn attach_model_cooldowns(
     list: &mut [PoolStatus],
     map: &std::collections::HashMap<(String, String), i64>,
     now: i64,
+    buddy_ai: bool,
 ) {
     let mut by_uid: std::collections::HashMap<&str, Vec<crate::models::AccountModelCooldown>> =
         std::collections::HashMap::new();
@@ -680,6 +681,8 @@ fn attach_model_cooldowns(
                 .push(crate::models::AccountModelCooldown {
                     model: model.clone(),
                     until,
+                    reason: crate::api_server::wb_route::get_am_cooldown_reason(buddy_ai, uid, model)
+                        .map(str::to_string),
                 });
         }
     }
@@ -702,7 +705,7 @@ pub fn wb_pool_status() -> Vec<PoolStatus> {
                 .wb_account_model_cooldowns
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            attach_model_cooldowns(&mut list, &map, now);
+            attach_model_cooldowns(&mut list, &map, now, false);
             list
         }
         None => vec![],
@@ -752,7 +755,7 @@ pub fn buddy_ai_pool_status() -> Vec<PoolStatus> {
                 .buddy_ai_account_model_cooldowns
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            attach_model_cooldowns(&mut list, &map, now);
+            attach_model_cooldowns(&mut list, &map, now, true);
             list
         }
         None => vec![],
@@ -2607,7 +2610,7 @@ mod wb_fingerprint_pairing_tests {
         map.insert(("u1".to_string(), "deepseek-v4.1-flash".to_string()), 3000);
         map.insert(("u1".to_string(), "expired-model".to_string()), 999);
         map.insert(("u2".to_string(), "old-model".to_string()), 1000);
-        super::attach_model_cooldowns(&mut list, &map, 1000);
+        super::attach_model_cooldowns(&mut list, &map, 1000, false);
         let u1 = list.iter().find(|r| r.uid == "u1").unwrap();
         let u2 = list.iter().find(|r| r.uid == "u2").unwrap();
         assert_eq!(u1.model_cooldowns.len(), 2);

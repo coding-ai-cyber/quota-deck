@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Ban, BatteryLow, Snowflake } from 'lucide-react';
+import { Ban, BatteryLow, ShieldAlert, Snowflake } from 'lucide-react';
 import { Badge } from '../../components/ui';
 import { CooldownBadge } from './CooldownBadge';
 import type { PoolStatus } from '../../types';
@@ -17,7 +17,7 @@ function fmtLocalTime(ts: number): string {
 }
 
 /** 单账号 × 单模型限流冷却徽标（倒计时每秒跳字，悬停显示全部冻结模型与解冻时刻） */
-function ModelCooldownBadge({ items }: { items: { model: string; until: number }[] }) {
+function ModelCooldownBadge({ items }: { items: { model: string; until: number; reason?: string }[] }) {
   const [, setTick] = useState(0);
   const nowSec = Math.floor(Date.now() / 1000);
   const active = items.filter((c) => c.until > nowSec);
@@ -31,11 +31,20 @@ function ModelCooldownBadge({ items }: { items: { model: string; until: number }
   const soonest = active.reduce((a, b) => (a.until <= b.until ? a : b));
   const remain = fmtRemaining(soonest.until - nowSec);
   const extra = active.length > 1 ? ` +${active.length - 1}` : '';
+  const isEdge401 = soonest.reason === 'edge_401';
   const title = [
-    '单模型限流冷却（不影响该账号调用其他模型）：',
-    ...active.map((c) => `· ${c.model}：解冻时间 ${fmtLocalTime(c.until)}`),
+    isEdge401
+      ? 'APISIX 边缘 HTML 401（非 429 限流）：短冷却后重试；若反复出现请断开其他端并点击右侧「重新登录」'
+      : '单模型限流冷却（不影响该账号调用其他模型）：',
+    ...active.map((c) =>
+      `· ${c.model}${c.reason === 'edge_401' ? ' [401]' : ''}：${isEdge401 ? '重试' : '解冻'}时间 ${fmtLocalTime(c.until)}`,
+    ),
   ].join('\n');
-  return (
+  return isEdge401 ? (
+    <Badge tone="red" title={title}>
+      <ShieldAlert size={12} /> 401重试 {soonest.model}{extra}{remain && ` ${remain}`}
+    </Badge>
+  ) : (
     <Badge tone="amber" title={title}>
       <Snowflake size={12} /> 冻结 {soonest.model}{extra}{remain && ` ${remain}`}
     </Badge>

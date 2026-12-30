@@ -840,6 +840,11 @@ pub fn refresh_fail_hint(detail: &str) -> &'static str {
         || d.contains("blocked")
     {
         "疑似账号被禁用/限制，请到官方平台确认"
+    } else if d.contains("revoked") || d.contains("rotated") {
+        // issue #312：revoked 整族吊销 ≠ 普通会话过期——最常见根因是 RT 轮换挤兑
+        //（多持有方）或 CN 设备校验拦截；先断开其他刷新源再重登，否则重登后很快
+        // 再次被吊销
+        "refresh token 已被服务端吊销（多见于 RT 轮换挤兑或设备校验拦截）：先确认该账号没有同时在官方客户端/其他机器/其他工具中登录刷新，断开其他刷新源后再重新登录"
     } else if d.contains("invalid_grant") || d.contains("session") || d.contains("token is not active") {
         "服务端会话已失效（被迫下线，非账号封禁），重新登录即可恢复"
     } else {
@@ -1495,6 +1500,9 @@ mod tests {
 
     #[test]
     fn refresh_fail_hint_classifies_by_keywords() {
+        // 吊销/轮换挤兑优先于通用会话失效（issue #312）
+        assert!(refresh_fail_hint("12153:refresh token failed: invalid_grant: refresh token revoked").contains("吊销"));
+        assert!(refresh_fail_hint("invalid_grant: token has been rotated").contains("吊销"));
         // 会话失效类（issue #118 原始场景）
         assert!(refresh_fail_hint("invalid_grant: Session doesn't have required client").contains("会话已失效"));
         assert!(refresh_fail_hint("token is not active").contains("会话已失效"));

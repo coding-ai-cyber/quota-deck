@@ -954,11 +954,14 @@ impl Default for ApiPoolFile {
     }
 }
 
-/// 单账号 × 单模型运行期冷却项（am_cooldown：SoftRate/429 只锁该模型，不锁整号）
+/// 单账号 × 单模型运行期冷却项（am_cooldown：SoftRate/429 只锁该模型，不锁整号；
+/// reason="edge_401" 区分 APISIX 边缘 HTML 401 短重试窗口与真实 429 限流）
 #[derive(Serialize, Clone, Debug, PartialEq, Eq)]
 pub struct AccountModelCooldown {
     pub model: String,
     pub until: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// 池中单个账号的运行时状态（给 /status 和前端使用）
