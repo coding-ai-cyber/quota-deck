@@ -351,9 +351,30 @@ pub(crate) fn clear_account_model_cooldown(state: &WbView, uid: &str, model: &st
 
 /// 清空指定账号的全部账号×模型冷却（账号级禁用/凭证失效等场景调用）
 pub(crate) fn clear_account_model_cooldowns_for(state: &WbView, uid: &str) {
-    let mut map = safe_lock(&state.route_account_model_cooldowns());
-    map.retain(|k, _| k.0 != uid);
-    clear_am_cooldown_reasons_for(state.buddy_ai, uid);
+    clear_account_model_cooldowns_on(&state.state, state.buddy_ai, uid);
+}
+
+fn clear_am_map_and_reason(
+    mutex: &Mutex<HashMap<(String, String), i64>>,
+    buddy_ai: bool,
+    uid: &str,
+) {
+    safe_lock(mutex).retain(|k, _| k.0 != uid);
+    clear_am_cooldown_reasons_for(buddy_ai, uid);
+}
+
+/// 按共享状态清空指定池与账号的全部账号×模型冷却及原因侧表（OAuth 重登等场景调用）
+pub(crate) fn clear_account_model_cooldowns_on(
+    shared: &ApiSharedState,
+    buddy_ai: bool,
+    uid: &str,
+) {
+    let mutex = if buddy_ai {
+        &shared.buddy_ai_account_model_cooldowns
+    } else {
+        &shared.wb_account_model_cooldowns
+    };
+    clear_am_map_and_reason(mutex, buddy_ai, uid);
 }
 
 /// 从限额文案解析精确恢复时刻（agent2api parse_quota_reset_at 同源语义）：
@@ -4417,6 +4438,27 @@ mod tests {
             classify_wb_http_error(401, r#"{"code":401,"message":"token expired"}"#),
             ErrKind::SessionDead
         ));
+    }
+
+    #[test]
+    fn clear_am_map_and_reason_clears_target_pool_and_uid_only() {
+        let cn_map = Mutex::new(HashMap::new());
+        let intl_map: Mutex<HashMap<(String, String), i64>> = Mutex::new(HashMap::new());
+        let m = "deepseek-v4.1-flash".to_string();
+        safe_lock(&cn_map).insert(("u1".into(), m.clone()), 9999);
+        safe_lock(&cn_map).insert(("u2".into(), m.clone()), 9999);
+        safe_lock(&intl_map).insert(("u1".into(), m.clone()), 9999);
+        set_am_cooldown_reason(false, "u1", &m, Some("edge_401"));
+        set_am_cooldown_reason(true, "u1", &m, Some("edge_401"));
+
+        clear_am_map_and_reason(&cn_map, false, "u1");
+
+        assert!(!safe_lock(&cn_map).contains_key(&("u1".into(), m.clone())));
+        assert!(safe_lock(&cn_map).contains_key(&("u2".into(), m.clone())));
+        assert!(safe_lock(&intl_map).contains_key(&("u1".into(), m.clone())));
+        assert_eq!(get_am_cooldown_reason(false, "u1", &m), None);
+        assert_eq!(get_am_cooldown_reason(true, "u1", &m), Some("edge_401"));
+        clear_am_cooldown_reasons_for(true, "u1");
     }
 
     #[test]

@@ -490,6 +490,10 @@ fn oauth_flow(
     // accounts.rs 的入池热重载同口径）。网关未注册（CLI 任务模式）静默跳过；
     // 极端竞态由池一致性巡检线程 60s 内兜底捕获
     crate::api_server::runtime::reload_pools_after_change(state);
+    // OAuth 重登成功后立即清掉该账号遗留的账号×模型冷却与 edge_401 徽标，避免刚重登就被旧 60s 冷却拦截
+    if let Some(shared) = crate::api_server::runtime::gateway_shared() {
+        crate::api_server::wb_route::clear_account_model_cooldowns_on(&shared, intl, &target_id);
+    }
 
     // issue #220 P2：扫码重登自动补签——重登多因 token 失效/上游限制，当日签到
     // 大概率失败或未跑；开关开启且当日未成功时后台补跑（轮次锁幂等互斥，撞锁/
