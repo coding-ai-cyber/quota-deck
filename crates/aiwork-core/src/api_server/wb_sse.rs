@@ -238,7 +238,7 @@ fn parse_data(data: &str) -> Option<WbEvent> {
             .get("code")
             .and_then(|c| c.as_i64().or_else(|| c.as_str().and_then(|s| s.parse::<i64>().ok())))
             .unwrap_or(0);
-        return Some(WbEvent::Error { code, msg });
+        return Some(upstream_event(&v, code, msg));
     }
     // 顶层错误形态（issue #123）：渠道风控直发 {"code":11128,"msg":"request
     // illegal",...}（无 error 包裹、无 choices）——此前落入 Chunk 分支产出
@@ -257,7 +257,7 @@ fn parse_data(data: &str) -> Option<WbEvent> {
                 .and_then(|m| m.as_str())
                 .unwrap_or("upstream error")
                 .to_string();
-            return Some(WbEvent::Error { code, msg });
+            return Some(upstream_event(&v, code, msg));
         }
     }
     let choice = v
@@ -276,6 +276,15 @@ fn parse_data(data: &str) -> Option<WbEvent> {
     let usage = v.get("usage").filter(|u| u.is_object()).cloned();
     let id = v.get("id").and_then(|i| i.as_str()).unwrap_or("").to_string();
     Some(WbEvent::Chunk { delta, finish, usage, id })
+}
+
+fn upstream_event(v: &Value, code: i64, msg: String) -> WbEvent {
+    if (code == 11128 || super::retry::is_illegal_channel_error(&msg))
+        && super::retry::channel_no_retry(v)
+    {
+        return WbEvent::Error { code: 11128, msg: super::wb_route::CHANNEL_MESSAGE.into() };
+    }
+    WbEvent::Error { code, msg }
 }
 
 type Sender = tokio::sync::mpsc::Sender<Result<bytes::Bytes, std::io::Error>>;
@@ -644,7 +653,10 @@ pub fn stream_forward_ex(
                 if sent_any {
                     // 已有数据流出：就地透传错误并收尾（failed_inline 标记给调用方）；
                     // 空 message 兜底（issue #71）：inline 与延迟透传同防线
-                    let msg = stream_msg_or_fallback(&msg, code);
+                    let channel = code == 11128 || super::retry::is_illegal_channel_error(&msg);
+                    let msg = if channel { super::wb_route::CHANNEL_MESSAGE.into() }
+                        else { stream_msg_or_fallback(&msg, code) };
+                    let error_code = if channel { json!(super::wb_route::CHANNEL_CODE) } else { json!(code) };
                     match proto {
                         crate::api_server::routes::Protocol::Anthropic => {
                             let err = json!({"type":"error","error":{"type":"api_error","message":msg}});
@@ -659,14 +671,15 @@ pub fn stream_forward_ex(
                             // 流内错误 → response.failed（Responses 无 [DONE] 帧）
                             resp_ensure_created!();
                             let mut resp = responses_object(chat_id, model, "failed", vec![], None);
-                            resp["error"] = json!({"code": code.to_string(), "message": msg});
+                            resp["error"] = json!({"code": error_code.as_str().map(str::to_string)
+                                .unwrap_or_else(|| code.to_string()), "message": msg});
                             resp_send(tx, "response.failed", json!({
                                 "type": "response.failed",
                                 "response": resp,
                             }));
                         }
                         _ => {
-                            let body = json!({"error":{"message":msg,"type":"api_error","code":code}});
+                            let body = json!({"error":{"message":msg,"type":"api_error","code":error_code}});
                             send!(format!("data: {}\n\n", body));
                             send!("data: [DONE]\n\n");
                         }
@@ -1494,6 +1507,17 @@ mod tests {
         }
         assert!(matches!(p.next_event(), Some(WbEvent::Done)));
         assert!(p.next_event().is_none());
+    }
+
+    #[test]
+    fn channel_no_retry_survives_sse_parsing() {
+        for frame in [
+            r#"{"code":"11128","msg":"blocked","retry_policy":{"retry":false}}"#,
+            r#"{"error":{"code":400,"msg":"unapproved channel","retry_policy":{"retry":false}}}"#,
+        ] {
+            assert!(matches!(parse_data(frame), Some(WbEvent::Error { code: 11128, msg })
+                if msg == super::super::wb_route::CHANNEL_MESSAGE));
+        }
     }
 
     #[test]

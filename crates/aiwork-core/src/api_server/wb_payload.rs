@@ -468,6 +468,10 @@ pub fn aggressive_template_rules() -> Vec<(String, String)> {
 
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct TemplateRule {
+    #[serde(default)]
+    pub scope: super::template_scope::Scope,
+    #[serde(default)]
+    pub platform: super::template_scope::Platform,
     pub from: String,
     /// None（缺省/null）= 停用该规则（从生效表移除，原句透传）；
     /// Some("")（空串）= 剥离（改写为空串，删除指纹原文）——两种空态必须区分，
@@ -1599,6 +1603,7 @@ pub fn apply_template_map_seeded(text: &str, templates: &[(String, String)], see
             let chosen = pick_candidate(from, to, seed);
             out = out.replace(from.as_str(), chosen);
             record_hit(from, chosen);
+            super::template_scope::track(from, to);
         }
     }
     out
@@ -1624,7 +1629,7 @@ pub fn variant_seed(conv_id: &str, attempt: u64) -> u64 {
 /// 多候选选择（issue #122 方案 C1）：`to` 无 `|` → 原样（存量规则零影响）；
 /// 多候选 → (种子 ^ 规则名哈希) 取模稳定选一。规则名混入使各规则独立翻转
 /// （不必同步换候选）；空候选（`|` 首尾/连续）= 剥离语义，合法保留
-fn pick_candidate<'a>(from: &str, to: &'a str, seed: u64) -> &'a str {
+pub(super) fn pick_candidate<'a>(from: &str, to: &'a str, seed: u64) -> &'a str {
     match to.split('|').count() {
         1 => to,
         n => {
@@ -1745,10 +1750,11 @@ pub fn prepare_wb_chat_body(
     conv_id: &str,
     effort: Option<&str>,
     sanitize: bool,
-    templates: &[(String, String)],
+    source: &(impl super::template_scope::TemplateSource + ?Sized),
     variant_seed: u64,
     aggressive: bool,
 ) -> Vec<u8> {
+    let templates = source.legacy();
     // 激进清洗（issue #122 方案 C2）：生效表后追加激进短前缀规则（仅重试路径，
     // 分配代价可忽略）；sanitize 关闭时无清洗即无升级
     let aggressive_rules: Vec<(String, String)>;
@@ -1764,6 +1770,7 @@ pub fn prepare_wb_chat_body(
         Ok(v) => v,
         Err(_) => return src.to_vec(),
     };
+    if sanitize { source.apply_instructions(&mut obj, variant_seed); }
     let m = match obj.as_object_mut() {
         Some(m) => m,
         None => return src.to_vec(),
@@ -2988,6 +2995,67 @@ mod tests {
     }
 
     #[test]
+    fn dsh_full_size_buddy_conversion() {
+        let rules = super::super::template_scope::RuleSet::new("buddy", TemplateMapFile::default());
+        let old = "Tokens prefixed with @ are paths the user explicitly referenced.";
+        let tools: Vec<_> = (0..34).map(|i| json!({"type":"function","function":{
+            "name":format!("test_{i}"),"description":"x".repeat(1190),
+            "parameters":{"type":"object","properties":{}}
+        }})).collect();
+        for model in ["deepseek-v4.1-flash", "deepseek-v4-pro"] {
+            for stream in [true, false] {
+                let input = json!({"model":model,"tools":tools,"stream":stream,
+                    "max_tokens":128000,"tool_choice":"auto","messages":[
+                    {"role":"system","content":format!("{old} See @example")},
+                    {"role":"user","content":format!("{} {old}", "a".repeat(181_000))}
+                ]});
+                let raw = serde_json::to_vec(&input).unwrap();
+                assert!((220_000..240_000).contains(&raw.len()));
+                let bytes = prepare_wb_chat_body(&raw, model, "", "", None, true, &rules, 0, false);
+                let out: Value = serde_json::from_slice(&bytes).unwrap();
+                assert_eq!(out["model"],model);
+                assert_eq!(out["messages"][0]["content"],
+                    "Tokens prefixed with an at-sign are paths the user explicitly referenced. See @example");
+                assert_eq!(out["messages"][1],input["messages"][1]);
+                assert_eq!(out["tools"], input["tools"]);
+                assert_eq!(out["max_tokens"],128000);
+            }
+        }
+    }
+
+    #[test]
+    fn dsh_file_reference_scope() {
+        let old = "Tokens prefixed with @ are paths the user explicitly referenced.";
+        let new = "Tokens prefixed with an at-sign are paths the user explicitly referenced.";
+        let src = json!({"messages":[
+            {"role":"system","content": format!("{old} {old}")},
+            {"role":"user","content":old},
+            {"role":"developer","content":[{"type":"text","text":old},{"type":"image_url","text":old}]},
+            {"role":"assistant","content":old,"tool_calls":[{"function":{"arguments":old}}]},
+            {"role":"tool","content":old}],
+            "tools":[{"type":"function","function":{"name":"read","description":old}}]});
+        let run = |input: &Value, pool: &'static str, enabled| {
+            let rules = super::super::template_scope::RuleSet::new(pool, TemplateMapFile::default());
+            serde_json::from_slice::<Value>(&prepare_wb_chat_body(
+                &serde_json::to_vec(input).unwrap(), "m", "", "", None, enabled, &rules, 0, false
+            )).unwrap()
+        };
+        let out = run(&src, "buddy", true);
+        assert_eq!(out["messages"][0]["content"], format!("{new} {new}"));
+        assert_eq!(out["messages"][2]["content"][0]["text"], new);
+        assert_eq!(out["messages"][2]["content"][1]["text"], old);
+        for i in [1, 3, 4] {
+            assert_eq!(out["messages"][i]["content"], old);
+        }
+        assert_eq!(out["messages"][3]["tool_calls"][0]["function"]["arguments"], old);
+        assert_eq!(out["tools"], src["tools"]);
+        assert_eq!(run(&out, "buddy", true)["messages"], out["messages"]);
+        for (pool, enabled) in [("buddy-ai", true), ("buddy", false), ("trae", true), ("qoder", true)] {
+            assert_eq!(run(&src, pool, enabled)["messages"][0]["content"], src["messages"][0]["content"]);
+        }
+    }
+
+    #[test]
     fn sanitize_applied_to_message_content() {
         let src = json!({"messages":[{"role":"system","content":"You are Claude Code, Anthropic's official CLI for Claude."}]});
         let src_bytes = serde_json::to_vec(&src).unwrap();
@@ -4142,6 +4210,8 @@ mod tests {
         // 空串 to：into_rules 统一过滤为停用（工具名不可为空）
         let file = ToolAliasFile {
             rules: vec![TemplateRule {
+                scope: Default::default(),
+                platform: Default::default(),
                 from: "create_goal".to_string(),
                 to: Some(String::new()),
             }],

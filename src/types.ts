@@ -1614,12 +1614,17 @@ export interface QoderCreditsSnapshot {
 // 规则：from → to 子串改写（contains + replace，无正则；from 必填唯一）
 // to=null 停用该规则（从生效表移除，原句透传）；to="" 剥离（改写为空串，删除指纹原文）
 export interface SanitizeRule {
+  scope?: 'all' | 'instructions' | 'system' | 'developer';
+  platform?: 'all' | 'buddy' | 'trae' | 'qoder';
   from: string;
   to: string | null;
 }
 
 // wb_template_map_get 返回：builtin=true 表示当前生效内置默认规则、尚无自定义副本
 export interface SanitizeMapView {
+  revision: string;
+  history: { id: string; saved_at: number; count: number }[];
+  stats: { count: number; last_at: number }[];
   templates: SanitizeRule[];
   updated_at: number | null;
   builtin?: boolean;

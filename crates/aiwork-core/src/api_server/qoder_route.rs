@@ -1293,7 +1293,7 @@ pub(crate) fn run_qoder_stream(
     // 池级开关默认开，UI「指纹清洗」tab 热切换；模板/别名表与 Trae 池共用
     // 同一份配置（wb_template_map.json / 工具别名规则）
     let sanitize = state.qoder_sanitize.load(std::sync::atomic::Ordering::Relaxed);
-    let templates = super::wb_route::load_templates(&super::wb_route::WbView::wb(state.clone()));
+    let templates = super::wb_route::load_pool_templates(&super::wb_route::WbView::wb(state.clone()), "qoder");
     let tool_alias_rules =
         super::wb_route::load_tool_alias_rules(&super::wb_route::WbView::wb(state.clone()));
     let mut last_residual_note: Option<String> = None;
@@ -2221,7 +2221,7 @@ pub async fn qoder_aggregate_chat(
         // ── issue #158 P1-1：请求侧正向改写（同 run_qoder_stream 流式路径）──
         let sanitize = state.qoder_sanitize.load(std::sync::atomic::Ordering::Relaxed);
         let templates =
-            super::wb_route::load_templates(&super::wb_route::WbView::wb(state.clone()));
+            super::wb_route::load_pool_templates(&super::wb_route::WbView::wb(state.clone()), "qoder");
         let tool_alias_rules =
             super::wb_route::load_tool_alias_rules(&super::wb_route::WbView::wb(state.clone()));
         let mut last_residual_note: Option<String> = None;

@@ -1,4 +1,4 @@
-# AGENT.md — AI Work 助手 (ai-work-assistant) v2.0.13
+# AGENT.md — AI Work 助手 (ai-work-assistant) v2.0.14
 
 > 项目级别速查手册。给后续会话（人或 AI）秒接上下文用。任何会改契约的提交请同步更新本文档。
 > **产品形态（2026-09 Web 化转型已落地）**：Web-only 单体——`crates/aiwork-core`（业务核心，零桌面依赖）+ `crates/aiwork-server`（axum：管理面 `/api/*` + 网关 `/v1/*` + 静态托管 + 调度器），浏览器直访，Docker 部署。桌面壳（Tauri/托盘/代理/切换器/豆包/CC Switch/更新器）已整体退役并删除 `src-tauri/`（git 历史归档）。转型决策与裁剪清单见 `docs/tmp/docker-headless-server-plan.md`（ADR-1~4）。
@@ -141,6 +141,8 @@ $AIWORK_DATA_DIR（Docker: /app/data）
 - **custom 上游组**（`custom_route.rs` / `custom_models.rs` / `custom_lb.rs`）：模型名 canonical（trim+lowercase）命中上游组（全部 enabled 条目），组内加权轮询选路（粘性 TTL 60s；standby 备胎仅在活跃条目全失败/全熔断时启用）；所选上游失败且未向客户端产出字节（`!sent_any`）时换组内下一上游重试（≤ min(N,3) 轮），`sent_any` 后就地收尾（SSE 铁律）。实例级熔断（custom_lb）键 = cm.id：Server 类渐进冷却 30s×2ⁿ 封顶 480s，401/403/402 直接 600s 长窗；成功即清、重启清零；custom 全熔断 → `NoHealthy(Custom)` → 现有 fallback 按序回退下一池。
 - **WB headers 三铁律（红线）**：① Origin/Referer 按区域必带；② 缺省字段显式 `X-No-User-Id` 等占位；③ **chat 请求绝不携带 `X-Refresh-Token`**（仅 refresh 端点）。
 - **会话头三件套（dsh-xdpool#58，红线）**：chat 请求必带 `X-Conversation-ID`（与注入请求体的会话 id 同一份，同会话稳定）/ `X-Conversation-Request-ID` / `X-Conversation-Message-ID`（后两者每请求随机），由 `make_wb_request` 统一附带——国际版网关硬校验，缺任一即 400 11128；仅 chat 路径附带。
+- **模板作用域**（`template_scope.rs`）支持 `platform=all/buddy/trae/qoder`、`scope=all/instructions/system/developer`。缺省字段沿用全范围行为。指令规则优先于角色合并和通用模板，默认的 DSH 文件引用规则仅处理 Buddy 国内的 system/developer。Buddy 国际档独立，平台取 all。规则按 from 唯一，停用用 to=null。命中次数按原文及改写汇总各池的文本字段，进程重启清零。
+- **规则版本**通过 `wb_template_map_get` 读取 revision、stats、history。保存时传 `{templates,revision}`，回滚传 `{restore_id,revision}`，历史按档保留最近 5 次修改前的快照。Buddy 11128 通过 OpenAI 错误码 `upstream_channel_restricted` 返回。上游明确 retry=false 时终止重试。
 - **请求体改写**（`wb_payload.rs`）：强制 `stream:true`（非流式本地聚合）；reasoning_effort 按目录降级；role 大小写归一、`developer`→`system`；审核指纹清洗（cc_xxx 剥离 + 模板黑名单改写：`to` 支持 `|` 多候选按请求种子轮换、空完成/11128 重试追加激进短前缀规则、改写后首条 system 残指纹自检；模板表 `wb_template_map`/`buddy_ai_template_map` 按档位分区，热更新）。**工具名别名改写**（issue #150，`apply_tool_alias_forward` + sse.rs 四回改点）：请求侧 3 透传点（`tools[].function.name` / `tool_choice` / 历史轮 tool_calls）改名破解 tools 工具集指纹，响应侧按逆映射回改；别名表禁用 `|` 多候选（回程须跨主/对冲一致）；改写变长，入参必须 `&mut Vec<u8>` 整体替换；受 sanitize 门控 + 11128 rebuild/对冲同步重放；**新增转换点/透传点必须请求侧响应侧同改**。
 - **分级重试**（`retry.rs`）：429 Retry-After 优先→耗尽换号；503/529 指数退避；401/403 换号（WB 401 先刷新一次）；Fatal 透传。SOLO 与 WB 共用同一 `retry_plan`。
 - **会话粘性**（仅 WB）：显式 conversation_id 绑定（TTL 30m）+ 无 id 指纹模式；五态机 + 模型级/熔断冷却。

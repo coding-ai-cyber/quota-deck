@@ -74,10 +74,11 @@ fn sanitize_content(content: &mut Value, templates: &[(String, String)], seed: u
 /// peek 供粘性键/session_ctx 取值（清洗不得漂移会话键与记账语义）。
 pub fn sanitize_openai_body(
     src: &Value,
-    templates: &[(String, String)],
+    source: &(impl super::template_scope::TemplateSource + ?Sized),
     seed: u64,
     aggressive: bool,
 ) -> Value {
+    let templates = source.legacy();
     let aggressive_rules: Vec<(String, String)>;
     let effective: &[(String, String)] = if aggressive {
         let mut v = templates.to_vec();
@@ -88,6 +89,7 @@ pub fn sanitize_openai_body(
         templates
     };
     let mut obj = src.clone();
+    source.apply_instructions(&mut obj, seed);
     if let Some(msgs) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) {
         for msg in msgs.iter_mut() {
             let Some(m) = msg.as_object_mut() else { continue };
@@ -156,7 +158,7 @@ pub fn prepare_llm_chat_body(
     machine_id: &str,
     models: &[super::models_sync::ModelOption],
     sanitize: bool,
-    templates: &[(String, String)],
+    source: &(impl super::template_scope::TemplateSource + ?Sized),
     variant_seed: u64,
     aggressive: bool,
 ) -> Vec<u8> {
@@ -170,7 +172,7 @@ pub fn prepare_llm_chat_body(
         models,
         &std::collections::HashMap::new(),
         sanitize,
-        templates,
+        source,
         variant_seed,
         aggressive,
     )
@@ -195,12 +197,13 @@ pub fn prepare_llm_chat_body_with_images(
     models: &[super::models_sync::ModelOption],
     image_ids: &std::collections::HashMap<String, String>,
     sanitize: bool,
-    templates: &[(String, String)],
+    source: &(impl super::template_scope::TemplateSource + ?Sized),
     variant_seed: u64,
     aggressive: bool,
 ) -> Vec<u8> {
     // 激进清洗（issue #122 方案 C2，与 prepare_wb_chat_body 同款）：生效表后
     // 追加激进短前缀规则（仅重试路径，分配代价可忽略）；sanitize 关闭时无清洗即无升级
+    let templates = source.legacy();
     let aggressive_rules: Vec<(String, String)>;
     let templates: &[(String, String)] = if aggressive && sanitize {
         let mut v = templates.to_vec();
@@ -210,10 +213,11 @@ pub fn prepare_llm_chat_body_with_images(
     } else {
         templates
     };
-    let obj: Value = match serde_json::from_slice(src) {
+    let mut obj: Value = match serde_json::from_slice(src) {
         Ok(v) => v,
         Err(_) => return src.to_vec(),
     };
+    if sanitize { source.apply_instructions(&mut obj, variant_seed); }
     let obj = match obj.as_object() {
         Some(m) => m,
         None => return src.to_vec(),

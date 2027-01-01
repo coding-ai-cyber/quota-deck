@@ -2595,7 +2595,7 @@ fn stream_chat(state: Arc<ApiSharedState>, body_vec: Vec<u8>, model: String, str
         // 位——纯 11128 首拦两条件均假，激进意图被丢弃且主/对冲清洗强度不一致。
         // 此处置位后循环顶与对冲重建统一沿用全力清洗
         let mut force_aggressive = false;
-        let templates = super::wb_route::load_templates(&super::wb_route::WbView::wb(state.clone()));
+        let templates = super::wb_route::load_pool_templates(&super::wb_route::WbView::wb(state.clone()), "trae");
         // 工具别名表（issue #150）：sanitize 门控下请求侧正向改写 + 响应侧逆映射
         // 回改（客户端按名匹配 tool_calls，单向改名即废）；表热更新、保存即生效
         let tool_alias_rules =
@@ -3453,7 +3453,7 @@ async fn run_trae_aggregate_inner(
         // 位——纯 11128 首拦两条件均假，激进意图被丢弃且主/对冲清洗强度不一致。
         // 此处置位后循环顶与对冲重建统一沿用全力清洗
         let mut force_aggressive = false;
-        let templates = super::wb_route::load_templates(&super::wb_route::WbView::wb(state.clone()));
+        let templates = super::wb_route::load_pool_templates(&super::wb_route::WbView::wb(state.clone()), "trae");
         // 工具别名表（issue #150）：sanitize 门控下请求侧正向改写 + 响应侧逆映射
         // 回改（客户端按名匹配 tool_calls，单向改名即废）；表热更新、保存即生效
         let tool_alias_rules =
@@ -4279,7 +4279,7 @@ fn race_trae_first_byte(
     dedicated: Option<&str>,
     body_vec: &[u8],
     sanitize: bool,
-    templates: &[(String, String)],
+    templates: &super::template_scope::RuleSet,
     seed: u64,
     aggressive: bool,
 ) -> Result<TraeRaceWin, ()> {
@@ -4306,7 +4306,7 @@ fn race_trae_first_byte(
     let allowed2 = allowed.cloned();
     let dedicated2 = dedicated.map(str::to_string);
     let body = body_vec.to_vec();
-    let templates2 = templates.to_vec();
+    let templates2 = templates.clone();
     // 对冲侧种子：黄金比例翻搅（候选与主请求不同，issue #122 方案 C1）
     let hedge_seed = seed ^ 0x9E37_79B9_7F4A_7C15;
     let spawn_backup = move || -> Option<(Box<dyn Read + Send>, TraeHedgeLease)> {

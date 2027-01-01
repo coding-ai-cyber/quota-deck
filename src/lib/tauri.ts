@@ -953,10 +953,15 @@ export const api = {
     templateMapGet: (tier: SanitizeTier) =>
       invoke<SanitizeMapView>('wb_template_map_get', { tier }),
     // 整体替换保存；load_templates 每请求读取，保存即对下一请求生效，无需重启网关
-    templateMapSet: (tier: SanitizeTier, templates: SanitizeRule[]) =>
+    templateMapSet: (tier: SanitizeTier, templates: SanitizeRule[], revision: string) =>
       invoke<void>('wb_template_map_set', {
         tier,
-        map: { templates, updated_at: Math.floor(Date.now() / 1000) },
+        map: { templates, revision },
+      }),
+    templateMapRestore: (tier: SanitizeTier, revision: string, restore_id: string) =>
+      invoke<void>('wb_template_map_set', {
+        tier,
+        map: { revision, restore_id },
       }),
     // 指纹样本（网关命中采样，供一键生成清洗规则）
     fingerprintSamplesGet: () => invoke<FingerprintSample[]>('fingerprint_samples_get'),

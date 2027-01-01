@@ -1,10 +1,7 @@
 /**
  * 全局 API 管理 · 指纹清洗（wb_template_map 规则表维护）
  *
- * 转发前将第三方客户端身份声明（Claude Code / Codex / Cline / Roo / OpenCode /
- * DeepSeek Harness 等）按规则改写为中性表述，规避上游渠道级指纹风控
- * （cat-and-mouse：上游黑名单逐字匹配，任何一字改动即绕过）。
- *
+ * 指令规则在角色合并前匹配。旧规则沿用全字段处理。
  * 数据流：wb_template_map KV（合并语义：内置默认表始终生效，本表为增量覆盖/
  * 追加）→ load_templates 每请求读取，保存即对下一请求生效，无需重启网关。
  * 保存空 templates 数组 = 恢复内置默认；to=null（停用）= 从生效表移除该规则；
@@ -17,6 +14,7 @@
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eraser, FileSignature, Plus, RotateCcw, Save, ShieldCheck, Wand2 } from 'lucide-react';
+import { checkRequest, type CheckPool } from './requestCompatibility';
 import { Badge, Spinner } from '../ui';
 import { api } from '../../lib/tauri';
 import { useAppStore } from '../../store';
@@ -24,6 +22,7 @@ import { parsePrefix, parseSystemText, sampleTier } from './fingerprintSamples';
 import type {
   FingerprintSample,
   SanitizeRule,
+  SanitizeMapView,
   SanitizeSwitches,
   SanitizeTier,
 } from '../../types';
@@ -36,6 +35,37 @@ const fmtTs = (ts: number | null) =>
  * 编辑 from 或删除中间行时 React 按 key 复用 DOM，受控输入焦点不串行 */
 type RuleRow = { key: number; rule: SanitizeRule };
 
+function RequestCheck({ tier, rows }: { tier: SanitizeTier; rows: RuleRow[] }) {
+  const [raw, setRaw] = useState('');
+  const [pool, setPool] = useState<CheckPool>(tier === 'wb' ? 'buddy' : 'buddy-ai');
+  const result = useMemo(() => raw.trim() ? checkRequest(raw, pool, rows.map((r) => r.rule)) : null,
+    [raw, pool, rows]);
+  return (
+    <details className="rounded-lg border border-slate-200 px-3 py-2 text-xs dark:border-zinc-700">
+      <summary className="cursor-pointer font-medium">本地检查 Chat Completions 请求</summary>
+      <p className="my-2 text-slate-500 dark:text-zinc-400">
+        仅检查基本格式和当前列表在系统指令中的原文匹配。内容留在浏览器，不发送请求。结果不代表上游接受该请求。
+      </p>
+      <div className="flex items-center gap-2">
+        <select aria-label="检查平台" value={pool} onChange={(e) => setPool(e.target.value as CheckPool)}
+          className="rounded-md border border-slate-200 bg-transparent px-2 py-1 dark:border-zinc-700 dark:bg-zinc-900">
+          {tier === 'wb' ? <>
+            <option value="buddy">Buddy 国内</option><option value="trae">Trae</option><option value="qoder">Qoder</option>
+          </> : <option value="buddy-ai">Buddy 国际</option>}
+        </select>
+        <button className="text-brand-500" onClick={() => setRaw('')}>清空</button>
+      </div>
+      <textarea value={raw} onChange={(e) => setRaw(e.target.value)} rows={3} spellCheck={false}
+        placeholder="粘贴脱敏后的请求 JSON，请勿包含密钥"
+        className="mt-2 w-full rounded-md border border-slate-200 bg-transparent p-2 font-mono dark:border-zinc-700" />
+      {result && <p role="status" className={result.error ? 'text-amber-600' : 'text-brand-600 dark:text-brand-300'}>
+        {result.error ?? ('已检查 ' + result.fields + ' 个系统文本字段，' +
+          (result.matched?.length ? '匹配规则 ' + result.matched.join('、') : '没有匹配的规则'))}
+      </p>}
+    </details>
+  );
+}
+
 export default function FingerprintSanitizePanel() {
   const toast = useAppStore((s) => s.pushToast);
   // 规则行（稳定 key 包装，见 RuleRow 注记）
@@ -43,6 +73,9 @@ export default function FingerprintSanitizePanel() {
   // 行 key 自增序列（跨 load/添加唯一，不随规则内容变化）
   const rowSeq = useRef(0);
   const [savedRules, setSavedRules] = useState<SanitizeRule[]>([]);
+  const [snapshot, setSnapshot] = useState<SanitizeMapView | null>(null);
+  const [version, setVersion] = useState('');
+  const [showHits, setShowHits] = useState(false);
   const [builtin, setBuiltin] = useState(true);
   const [savedAt, setSavedAt] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
@@ -78,10 +111,14 @@ export default function FingerprintSanitizePanel() {
 
   const load = useCallback(async () => {
     setLoading(true);
+    setSnapshot(null);
+    setVersion('');
+    setShowHits(false);
     try {
       const view = await api.wbConfig.templateMapGet(tier);
       setRows(view.templates.map((rule) => ({ key: ++rowSeq.current, rule })));
       setSavedRules(view.templates);
+      setSnapshot(view);
       setBuiltin(view.builtin ?? false);
       setSavedAt(view.updated_at);
     } catch (e) {
@@ -145,6 +182,8 @@ export default function FingerprintSanitizePanel() {
     [rows, savedRules],
   );
 
+  useEffect(() => { if (dirty) setShowHits(false); }, [dirty]);
+
   /** 当前档位可用的样本数（样本按来源池归属档位，跨档位生成规则永不命中） */
   const samplesUsableCount = useMemo(
     () => samples.filter((s) => sampleTier(s.pool) === tier).length,
@@ -168,6 +207,7 @@ export default function FingerprintSanitizePanel() {
     }
     switchTimer.current = null;
     setPendingTier(null);
+    setConfirmReset(false);
     setTier(t);
   };
 
@@ -204,7 +244,22 @@ export default function FingerprintSanitizePanel() {
     return null;
   };
 
+  const restore = async () => {
+    if (!snapshot || !version || dirty || saving) return;
+    setSaving(true);
+    try {
+      await api.wbConfig.templateMapRestore(tier, snapshot.revision, version);
+      await load();
+      toast('success', '规则已回滚，原配置已保存在历史版本中');
+    } catch (e) {
+      toast('error', '回滚失败：' + String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const save = async () => {
+    if (!snapshot) return;
     const err = validate();
     if (err) {
       toast('warn', err);
@@ -215,7 +270,8 @@ export default function FingerprintSanitizePanel() {
       // to=null（停用）原样落库；to=""（剥离）保留空串，两者不可混淆
       await api.wbConfig.templateMapSet(
         tier,
-        rows.map((r) => ({ from: r.rule.from.trim(), to: r.rule.to === null ? null : r.rule.to.trim() })),
+        rows.map(({ rule }) => ({ ...rule, from: rule.from.trim(), to: rule.to?.trim() ?? null })),
+        snapshot.revision,
       );
       await load();
       toast('success', '清洗规则已保存，下一条请求即生效');
@@ -228,10 +284,11 @@ export default function FingerprintSanitizePanel() {
 
   /** 恢复内置默认：保存空数组（into_rules 全空 → 合并走纯默认表） */
   const resetToBuiltin = async () => {
+    if (!snapshot) return;
     setConfirmReset(false);
     setSaving(true);
     try {
-      await api.wbConfig.templateMapSet(tier, []);
+      await api.wbConfig.templateMapSet(tier, [], snapshot.revision);
       await load();
       toast('success', '已恢复内置默认规则，下一条请求即生效');
     } catch (e) {
@@ -259,7 +316,7 @@ export default function FingerprintSanitizePanel() {
    * 剥离），或前缀模式（from = 首英文逗号/句号前整段）——上游逐字匹配的是整句
    * （含工具清单），只截取一部分会让改写落在半句上，规则命中不可预期。
    */
-  const addFromSample = (sample: string, whole: boolean) => {
+  const addFromSample = (sample: string, whole: boolean, pool: string) => {
     try {
       const from = whole ? parseSystemText(sample) : parsePrefix(sample);
       // 整句档空 system 样本（system="" 或仅省略号截断）解析得空串：生成 from=""
@@ -273,7 +330,7 @@ export default function FingerprintSanitizePanel() {
         return;
       }
       setSampleErr(null);
-      setRows((rs) => [...rs, { key: ++rowSeq.current, rule: { from, to: '' } }]);
+      setRows((rs) => [...rs, { key: ++rowSeq.current, rule: { from, to: '', scope: 'instructions', platform: tier === 'buddy-ai' ? 'all' : pool === 'trae' ? 'trae' : 'buddy' } }]);
       toast('success', '已生成规则草案：请填写改写文本后保存');
     } catch (e) {
       setSampleErr(e instanceof Error ? e.message : String(e));
@@ -286,12 +343,19 @@ export default function FingerprintSanitizePanel() {
     );
   };
 
+  const hits = useMemo(() => new Map(savedRules.map((r, i) =>
+    [JSON.stringify(r), snapshot?.stats?.[i]] as const)), [savedRules, snapshot]);
+
   if (loading) {
     return (
       <div className="flex h-40 items-center justify-center">
         <Spinner />
       </div>
     );
+  }
+
+  if (!snapshot) {
+    return <button onClick={() => void load()} className="p-4 text-sm text-brand-500">加载失败，重新读取规则</button>;
   }
 
   return (
@@ -301,15 +365,11 @@ export default function FingerprintSanitizePanel() {
         <ShieldCheck size={16} className="mt-0.5 shrink-0" />
         <div>
           <p>
-            转发前将第三方客户端身份声明（Claude Code / Codex / Cline / DeepSeek Harness
-            等）改写为中性表述，规避上游渠道级指纹风控。规则为「原文 → 改写」子串替换
-            （逐字匹配，无正则），按列表顺序应用。
+            新规则默认只处理系统指令，在合并角色前逐字匹配。「全部字段」也会改写用户消息、工具参数和描述。
+            明确返回 11128 表示上游拒绝调用渠道，请核对客户端支持范围。
           </p>
           <p className="mt-1 opacity-80">
-            CodeArts 池转发管线暂未接入清洗改写，原名透传。
-            规则表为增量覆盖：内置默认表始终生效，此处可覆盖、追加或停用（停用 =
-            从生效表移除该规则，原句不再改写）。保存即对下一条请求生效，无需重启网关；
-            {builtin ? '当前生效内置默认规则，保存后成为自定义覆盖副本。' : '当前为自定义覆盖副本（默认表仍在其下生效）。'}
+            保存后下一次请求生效。删除覆盖项会恢复对应内置规则，勾选「停用」可关闭该规则。
             {savedAt && !builtin && ` 最近保存：${fmtTs(savedAt)}`}
           </p>
         </div>
@@ -381,6 +441,7 @@ export default function FingerprintSanitizePanel() {
         {(['wb', 'buddy-ai'] as SanitizeTier[]).map((t) => (
           <button
             key={t}
+            disabled={saving}
             onClick={() => clickTier(t)}
             title={pendingTier === t ? '当前档位有未保存的规则，再点一次将丢弃' : undefined}
             className={`flex-1 rounded px-2 py-1 transition ${
@@ -394,18 +455,45 @@ export default function FingerprintSanitizePanel() {
             {pendingTier === t
               ? '确认切换？'
               : t === 'wb'
-                ? 'WB 池档位'
+                ? 'Buddy 国内 · Trae · Qoder'
                 : 'buddy-ai 国际档'}
           </button>
         ))}
       </div>
+
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <span className="text-slate-500 dark:text-zinc-300">最近 5 次修改前的配置</span>
+        <select aria-label="历史版本" value={version} disabled={saving || dirty}
+          onChange={(e) => setVersion(e.target.value)}
+          className="max-w-full rounded-md border border-slate-200 bg-transparent px-2 py-1.5 dark:border-zinc-700 dark:bg-zinc-900">
+          <option value="">{snapshot.history?.length ? '选择要恢复的版本' : '暂无历史版本'}</option>
+          {snapshot.history?.map((v) => <option key={v.id} value={v.id}>
+            {fmtTs(v.saved_at)} · {v.count ? v.count + ' 条自定义' : '内置默认'} · {v.id.slice(0, 6)}
+          </option>)}
+        </select>
+        <button disabled={!version || dirty || saving} onClick={() => void restore()}
+          className="rounded-md border border-slate-200 px-2 py-1.5 text-brand-600 disabled:opacity-40 dark:border-zinc-700 dark:text-brand-300">
+          回滚至所选版本
+        </button>
+        <button disabled={saving || dirty} onClick={() => void load()}
+          className="ml-auto text-brand-600 disabled:opacity-40 dark:text-brand-300">刷新统计</button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-zinc-400">
+        <label className="flex shrink-0 items-center gap-1">
+          <input type="checkbox" checked={showHits} disabled={dirty} onChange={(e) => setShowHits(e.target.checked)} />
+          只看已命中
+        </label>
+        按相同原文及改写汇总各池命中的文本字段，重试也计入，服务重启后清零。
+      </div>
+
+      <RequestCheck key={tier} tier={tier} rows={rows} />
 
       {/* 操作条 */}
       <div className="flex items-center gap-2">
         <span className="text-sm font-medium">规则列表</span>
         <Badge tone={builtin ? 'slate' : 'blue'}>{builtin ? '内置默认' : '自定义'}</Badge>
         <span className="text-xs text-slate-400">{rows.length} 条</span>
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           <button
             onClick={() => {
               if (confirmTimer.current) clearTimeout(confirmTimer.current);
@@ -438,11 +526,17 @@ export default function FingerprintSanitizePanel() {
       </div>
 
       {/* 规则行 */}
-      <div className="space-y-1.5">
+      <fieldset disabled={saving} className="min-w-0 space-y-1.5">
+        {showHits && !dirty && !snapshot.stats?.some((hit) => hit.count > 0) && (
+          <p className="py-2 text-center text-xs text-slate-500">当前列表暂无命中记录</p>
+        )}
         {rows.map(({ key, rule: r }, i) => {
           const disabled = r.to === null;
+          const hit = hits.get(JSON.stringify(r));
+          if (showHits && !hit?.count && !dirty) return null;
           return (
-            <div key={key} className={`flex items-center gap-2 ${disabled ? 'opacity-60' : ''}`}>
+            <div key={key} className="rounded-lg border border-slate-200 px-2 py-2 dark:border-zinc-700">
+            <div className={`flex items-center gap-2 ${disabled ? 'opacity-60' : ''}`}>
               <span className="w-6 shrink-0 text-right text-xs tabular-nums text-slate-400">{i + 1}</span>
               <input
                 value={r.from}
@@ -488,18 +582,42 @@ export default function FingerprintSanitizePanel() {
                 删除
               </button>
             </div>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 pl-8 text-[11px] text-slate-500 dark:text-zinc-400">
+              {tier === 'wb' ? (
+                <select aria-label={'第 ' + (i + 1) + ' 条适用平台'} disabled={saving}
+                  className="rounded border border-slate-200 bg-transparent px-1 py-0.5 dark:border-zinc-700 dark:bg-zinc-900"
+                  value={r.platform ?? 'all'} onChange={(e) => updateRow(i, {platform: e.target.value as SanitizeRule['platform']})}>
+                  <option value="all">本档全部平台</option>
+                  <option value="buddy">Buddy 国内</option>
+                  <option value="trae">Trae</option>
+                  <option value="qoder">Qoder</option>
+                </select>
+              ) : <span>Buddy 国际</span>}
+              <select aria-label={'第 ' + (i + 1) + ' 条适用角色'} disabled={saving}
+                className="rounded border border-slate-200 bg-transparent px-1 py-0.5 dark:border-zinc-700 dark:bg-zinc-900"
+                value={r.scope ?? 'all'} onChange={(e) => updateRow(i, {scope: e.target.value as SanitizeRule['scope']})}>
+                <option value="instructions">系统指令 · system + developer</option>
+                <option value="system">仅 system</option>
+                <option value="developer">仅 developer</option>
+                <option value="all">全部字段（含用户及工具）</option>
+              </select>
+              {r.from.startsWith('Tokens prefixed with @ are paths') && <Badge tone="blue">DSH 文件引用</Badge>}
+              <span className="ml-auto tabular-nums">{hit ? '命中 ' + hit.count + ' 次' : '未保存'}</span>
+              {!!hit?.last_at && <span>最近 {fmtTs(hit.last_at)}</span>}
+            </div>
+            </div>
           );
         })}
         <button
           onClick={() =>
-            setRows((rs) => [...rs, { key: ++rowSeq.current, rule: { from: '', to: '' } }])
+            setRows((rs) => [...rs, { key: ++rowSeq.current, rule: { from: '', to: '', scope: 'instructions', platform: tier === 'wb' ? 'buddy' : 'all' } }])
           }
           className="flex w-full items-center justify-center gap-1 rounded-md border border-dashed border-slate-300 py-2 text-xs text-slate-500 transition hover:border-brand-400 hover:text-brand-500 dark:border-zinc-700 dark:text-zinc-400"
         >
           <Plus size={13} />
           添加规则
         </button>
-      </div>
+      </fieldset>
 
       {/* 指纹样本：网关命中采样 → 一键生成规则草案（闭环最省力的一环） */}
       <div className="rounded-lg border border-slate-200 dark:border-zinc-700">
@@ -534,7 +652,7 @@ export default function FingerprintSanitizePanel() {
                 const blockReason =
                   sTier === null
                     ? '该池请求不做模板清洗，样本仅供诊断'
-                    : `该样本属 ${sTier === 'wb' ? 'WB 池档位' : 'buddy-ai 国际档'}，与当前档位规则表不匹配`;
+                    : `该样本属 ${sTier === 'wb' ? 'Buddy 国内 · Trae · Qoder' : 'buddy-ai 国际档'}，与当前档位规则表不匹配`;
                 return (
                   <div
                     key={`${s.pool}-${s.ts}-${idx}`}
@@ -553,7 +671,7 @@ export default function FingerprintSanitizePanel() {
                         {s.kind !== '11128_cleaned' && (
                           <>
                             <button
-                              onClick={() => addFromSample(s.sample, false)}
+                              onClick={() => addFromSample(s.sample, false, s.pool)}
                               disabled={!usable}
                               title={
                                 usable ? '以首英文逗号/句号前的整段作为原文指纹' : blockReason
@@ -563,7 +681,7 @@ export default function FingerprintSanitizePanel() {
                               <Wand2 size={13} />
                             </button>
                             <button
-                              onClick={() => addFromSample(s.sample, true)}
+                              onClick={() => addFromSample(s.sample, true, s.pool)}
                               disabled={!usable}
                               title={usable ? '以整条 system 文本作为原文指纹' : blockReason}
                               className="rounded p-1 text-brand-500 transition hover:bg-brand-50 disabled:cursor-not-allowed disabled:text-slate-300 disabled:hover:bg-transparent dark:hover:bg-brand-900/20 dark:disabled:text-zinc-600"

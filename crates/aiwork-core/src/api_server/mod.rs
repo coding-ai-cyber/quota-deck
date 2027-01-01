@@ -30,6 +30,7 @@ pub mod usage;
 pub mod wb_catalog;
 pub mod wb_images;
 pub mod wb_model_route;
+pub mod template_scope;
 pub mod wb_payload;
 pub mod wb_responses;
 pub mod wb_route;

@@ -781,13 +781,16 @@ fn should_attempt_401_refresh(
 /// 兼容）；KV 缺失/损坏/空表 = 纯默认。issue #99 ⑥ 合并语义：内置默认表全量
 /// 生效，自定义表按 from 逐字覆盖（merged_template_rules）——默认表新增布防
 /// 规则自动对存量自定义生效，不再被旧「整体替代」语义吞掉
-pub(crate) fn load_templates(state: &WbView) -> Vec<(String, String)> {
+fn load_templates(state: &WbView) -> super::template_scope::RuleSet {
+    load_pool_templates(state, state.pool_label())
+}
+
+pub(crate) fn load_pool_templates(state: &WbView, pool: &str) -> super::template_scope::RuleSet {
     // SQLite 化（P2）：data/wb_template_map.json → kv `wb_template_map`（热路径单行读取）；
     // buddy-ai 档独立键 `buddy_ai_template_map`（§4.3 分区清洗）
     let custom = crate::store::db(&state.data_dir)
-        .kv_get::<wb_payload::TemplateMapFile>(state.templates_key())
-        .into_rules();
-    wb_payload::merged_template_rules(custom)
+        .kv_get::<wb_payload::TemplateMapFile>(state.templates_key());
+    super::template_scope::RuleSet::new(pool, custom)
 }
 
 /// 工具别名表加载（issue #150）：kv `tool_alias_map`，合并语义同模板表
@@ -1060,11 +1063,25 @@ fn probe_send_classify(
     }
 }
 
+pub(super) const CHANNEL_CODE: &str = "upstream_channel_restricted";
+pub(super) const CHANNEL_MESSAGE: &str = "upstream 400 error: 11128 上游拒绝当前调用渠道，请确认该渠道是否支持此客户端。";
+
+fn fatal_http_message(status: u16, body: &str) -> String {
+    if status == 400 && super::retry::is_illegal_channel_error(body) {
+        CHANNEL_MESSAGE.to_owned()
+    } else {
+        format!("upstream {status} error: {}", safe_slice(body, 300))
+    }
+}
+
 // ==================== 错误分类（WB 上游） ====================
 
 /// WB 流内错误 → ErrKind：WB 无 SOLO 业务码体系，按类 HTTP 状态码 +
 /// message 关键词判定（积分耗尽标记词表集中维护，F-33）
 pub fn classify_wb_error(code: i64, msg: &str) -> ErrKind {
+    if code == 11128 || (matches!(code, 0 | 200 | 400) && super::retry::is_illegal_channel_error(msg)) {
+        return ErrKind::None;
+    }
     // 传输层读错误哨兵（M3 审查收口）显式归 Server：msg 携带上游 io 文本，
     // 关键词兜底可能误撞（如 "Too many open files" 命中下方 "too many" →
     // SoftRate 60s），削弱读超时/慢上游的熔断恢复能力
@@ -1155,6 +1172,9 @@ fn is_edge_html_401(status: u16, body: &str) -> bool {
 }
 
 fn classify_wb_http_error(status: u16, body: &str) -> ErrKind {
+    if status == 400 && super::retry::is_illegal_channel_error(body) {
+        return ErrKind::None;
+    }
     // 边缘网关 HTML 401 按可重试（SoftRate）处理，不判 SessionDead。
     if is_edge_html_401(status, body) {
         return ErrKind::SoftRate;
@@ -2650,7 +2670,7 @@ pub(crate) fn run_wb_stream(
                                 // 现无论开关状态，11128 后先做一次默认表+激进规则全力
                                 // 清洗的同号重试（prepare 末参 aggressive=true 已是首轮
                                 // 超集），再命中才 Fatal
-                                if !aggressive_tried && !sent_any {
+                                if !aggressive_tried && !sent_any && msg != CHANNEL_MESSAGE {
                                     aggressive_tried = true;
                                     sanitize = true;
                                     state.logger.log_sched_event(&format!(
@@ -2683,7 +2703,7 @@ pub(crate) fn run_wb_stream(
                                 // picked.uid，而 creds 是按 picked 构造的——用 picked
                                 // 凭证探针会把账号/池标记归因到未参与本次失败请求的
                                 // 账号（审查修复）。胜者 ≠ picked 时放弃探针（宁缺勿错）
-                                let probe = if win_uid == picked.uid {
+                                let probe = if win_uid == picked.uid && msg != CHANNEL_MESSAGE {
                                     Some((&creds, model))
                                 } else {
                                     None
@@ -2705,7 +2725,7 @@ pub(crate) fn run_wb_stream(
                                 }
                                 // 已清洗仍命中：指纹拦截与账号无关，换号必再命中
                                 //（issue #57 口径）——Fatal 终局，同上方 HTTP-Err Fatal
-                                let fatal_msg = format!("upstream 400 error: 11128 {}", msg);
+                                let fatal_msg = CHANNEL_MESSAGE.to_string();
                                 // 记账（审查修复）：仅未流出（sent_any=false，通用记账
                                 // 块跳过）时补账——已流出时通用块已落终态行，再补即
                                 // requests 重复虚高。归因统一 win_uid（对冲胜者可能与
@@ -2773,7 +2793,7 @@ pub(crate) fn run_wb_stream(
                     // 11128 渠道风控（issue #57）：按请求指纹拦截、与账号/模型无关，
                     // 换号无意义。清洗未启用时强制清洗后同号重试一次；已清洗仍命中
                     // → 走下方 retry_plan 原样 Fatal（需更新 wb_template_map.json）
-                    if status == 400 && super::retry::is_illegal_channel_error(&resp_body) {
+                    if super::retry::channel_retry_allowed(status, &resp_body) {
                         // issue #195：升级守卫改为按请求一次性旗标（口径同流内分支）
                         if !aggressive_tried {
                             aggressive_tried = true;
@@ -2902,7 +2922,7 @@ pub(crate) fn run_wb_stream(
                             break; // 换号
                         }
                         RetryAction::Fatal => {
-                            let msg = format!("upstream {} error: {}", status, safe_slice(&resp_body, 300));
+                            let msg = fatal_http_message(status, &resp_body);
                             // 终态记账对齐 SwitchKey/耗尽收尾（审查 F3）：Fatal 是请求
                             // 终局，此前仅 log_request 导致用量统计页缺口
                             state.record_usage_bucket(state.usage_bucket(), model, &picked.uid, key_id, false, true,
@@ -2997,7 +3017,7 @@ pub async fn wb_aggregate_chat(
             };
             match proto {
                 Protocol::Anthropic => anthropic_error(status, "api_error", &msg),
-                _ => openai_error(status, "upstream_error", &msg),
+                _ => openai_error(status, if msg == CHANNEL_MESSAGE { CHANNEL_CODE } else { "upstream_error" }, &msg),
             }
         }
         // SseSent 仅 Sse sink（wb_pseudo_stream）会产出；本入口恒传 Json sink，
@@ -3430,7 +3450,7 @@ pub(crate) fn wb_aggregate_core(
                             // 落指纹样本后换号（不冷却：指纹拦截与账号无关）
                             if code == 11128 || super::retry::is_illegal_channel_error(&msg) {
                                 // issue #195：升级守卫改为按请求一次性旗标（口径同流式路径）
-                                if !aggressive_tried {
+                                if !aggressive_tried && msg != CHANNEL_MESSAGE {
                                     aggressive_tried = true;
                                     sanitize = true;
                                     state.logger.log_sched_event(&format!(
@@ -3454,7 +3474,7 @@ pub(crate) fn wb_aggregate_core(
                                 // picked.uid，而 creds 是按 picked 构造的——用 picked
                                 // 凭证探针会把账号/池标记归因到未参与本次失败请求的
                                 // 账号（审查修复）。胜者 ≠ picked 时放弃探针（宁缺勿错）
-                                let probe: Option<(&WbCreds, &str)> = if win_uid == picked.uid {
+                                let probe: Option<(&WbCreds, &str)> = if win_uid == picked.uid && msg != CHANNEL_MESSAGE {
                                     Some((&creds, &model))
                                 } else {
                                     None
@@ -3468,7 +3488,7 @@ pub(crate) fn wb_aggregate_core(
                                 );
                                 // 已清洗仍命中：指纹拦截与账号无关，换号必再命中
                                 //（issue #57 口径）——Fatal 终局，外层透传 400
-                                let fatal_msg = format!("upstream 400 error: 11128 {}", msg);
+                                let fatal_msg = CHANNEL_MESSAGE.to_string();
                                 // 记账（审查修复）：归因统一 win_uid（对冲胜者可能
                                 // 与 picked 不一致，与上方日志及流式 Fatal 口径一致）
                                 state.record_usage_bucket(state.usage_bucket(), &model, win_uid, &key_id, false, stream, duration_ms, 0, 0);
@@ -3518,7 +3538,7 @@ pub(crate) fn wb_aggregate_core(
                 }
                 Err((status, resp_body, retry_after)) => {
                     // 11128 渠道风控（issue #57）：清洗未启用时强制清洗后同号重试一次
-                    if status == 400 && super::retry::is_illegal_channel_error(&resp_body) {
+                    if super::retry::channel_retry_allowed(status, &resp_body) {
                         // issue #195：升级守卫改为按请求一次性旗标（口径同流式路径）
                         if !aggressive_tried {
                             aggressive_tried = true;
@@ -3637,16 +3657,12 @@ pub(crate) fn wb_aggregate_core(
                             // 终局，此前仅 log_request 导致用量统计页缺口
                             state.record_usage_bucket(state.usage_bucket(), &model, &picked.uid, &key_id, false, stream,
                                 start_ts.elapsed().as_millis() as u64, 0, 0);
+                            let fatal_msg = fatal_http_message(status, &resp_body);
                             state.logger.log_request(
                                 state.pool_label(), "POST", "/v2/chat/completions", &model, stream, status, &picked.uid,
                                 start_ts.elapsed().as_millis() as u64,
                                 &key_name, &state.route_pool().name_of(&picked.uid),
-                                Some(&safe_slice(&resp_body, 300)),
-                            );
-                            let fatal_msg = format!(
-                                "upstream {} error: {}",
-                                status,
-                                safe_slice(&resp_body, 300)
+                                Some(&fatal_msg),
                             );
                             // Sse sink Fatal 收尾（伪流式静默断流修复，口径同 11128
                             // Fatal 分支）：发 proto 错误帧防客户端静默断流
@@ -3886,7 +3902,7 @@ pub async fn wb_tool_exec_chat(
                                 // issue #195：升级守卫改为 force_aggressive 未置位——
                                 // wb_sanitize 默认开时旧守卫 `!sanitize` 恒假，首轮
                                 // 11128 即 break Err Fatal（口径同流式/聚合路径）
-                                if !force_aggressive {
+                                if !force_aggressive && msg != CHANNEL_MESSAGE {
                                     sanitize = true;
                                     state.logger.log_sched_event(&format!(
                                         "11128 强制清洗重试（流内）{}", wb_payload::template_hit_note()
@@ -3903,7 +3919,7 @@ pub async fn wb_tool_exec_chat(
                                     last_11128_sample = Some(sample.clone());
                                     log_and_record_11128(
                                         &state, &sample, &converted, &tool_alias_rules, hit_cursor,
-                                        Some((&creds, &model)),
+                                        (msg != CHANNEL_MESSAGE).then_some((&creds, &model)),
                                     );
                                     state.logger.log_sched_event(
                                         "11128 清洗已启用仍被拦截：模板需更新（UI「指纹清洗」tab 热更新 wb_template_map.json），指纹样本见上方日志",
@@ -3912,7 +3928,7 @@ pub async fn wb_tool_exec_chat(
                                 *safe_lock(&state.last_error) = Some(format!(
                                     "wb-toolexec uid={} code={} msg={}", picked.uid, code, msg
                                 ));
-                                break Err(msg);
+                                break Err(CHANNEL_MESSAGE.to_string());
                             }
                             let kind = classify_wb_error(code, &msg);
                             if kind != ErrKind::None {
@@ -4015,7 +4031,7 @@ pub async fn wb_tool_exec_chat(
                     Err((status, resp_body, retry_after)) => {
                         // 11128 渠道风控（issue #57）：清洗未启用时强制清洗后重试
                         // （round 回退，不消耗轮次；下一轮循环顶部按新 sanitize 重建请求体）
-                        if status == 400 && super::retry::is_illegal_channel_error(&resp_body) {
+                        if super::retry::channel_retry_allowed(status, &resp_body) {
                             // issue #195：升级守卫改为 force_aggressive 未置位（口径同流内分支）
                             if !force_aggressive {
                                 sanitize = true;
@@ -4115,7 +4131,7 @@ pub async fn wb_tool_exec_chat(
                                 break Err(format!("upstream {} error: {}", status, safe_slice(&resp_body, 200)));
                             }
                             RetryAction::Fatal => {
-                                break Err(format!("upstream {} error: {}", status, safe_slice(&resp_body, 300)));
+                                break Err(fatal_http_message(status, &resp_body));
                             }
                         }
                     }
@@ -4133,7 +4149,9 @@ pub async fn wb_tool_exec_chat(
                     break 'accounts;
                 }
                 Err(e) => {
+                    let terminal = e == CHANNEL_MESSAGE;
                     last_err = Some(e);
+                    if terminal { break 'accounts; }
                     continue; // 换号
                 }
             }
@@ -4170,7 +4188,8 @@ pub async fn wb_tool_exec_chat(
                 // tokens 原硬编码 0,0 全部丢弃，含失败账号与中间轮回喂）
                 state.record_usage_bucket(state.usage_bucket(), &model, "wb-toolexec", &key_id, false, stream, duration_ms, req_acc_usage.0, req_acc_usage.1);
                 state.logger.log_request(
-                    state.pool_label(), "POST", "/v1/responses", &model, stream, 502, "wb-toolexec",
+                    state.pool_label(), "POST", "/v1/responses", &model, stream,
+                    if last_err.as_deref() == Some(CHANNEL_MESSAGE) { 400 } else { 502 }, "wb-toolexec",
                     duration_ms, &key_name, "", last_err.as_deref(),
                 );
                 // 审查 P2：轮换耗尽收尾对齐 routes.rs——空完成主导 → 指纹拦截语义
@@ -4212,6 +4231,9 @@ pub async fn wb_tool_exec_chat(
     let (final_completion, ws_items, resp_id) = match result {
         Ok(Ok(t)) => t,
         Ok(Err(msg)) => {
+            if msg == CHANNEL_MESSAGE {
+                return openai_error(StatusCode::BAD_REQUEST, CHANNEL_CODE, &msg);
+            }
             return openai_error(StatusCode::BAD_GATEWAY, "tool_exec_error", &msg);
         }
         Err(e) => {
@@ -4336,6 +4358,7 @@ fn send_stream_error_wb(
 ) {
     // 统一实现收敛到 routes::send_stream_error_full（审查 #2：wb/qoder/routes
     // 三套同构实现合一，Responses 骨架与 Anthropic 收口加固三池一致）
+    let code = if msg == CHANNEL_MESSAGE { json!(CHANNEL_CODE) } else { code };
     crate::api_server::routes::send_stream_error_full(tx, proto, model, code, msg);
 }
 
@@ -4881,6 +4904,30 @@ mod tests {
         let (code, msg) = err.expect("读错误必须覆盖空完成哨兵");
         assert!(crate::api_server::is_transport_read_err(code, &msg));
         assert!(!crate::api_server::is_empty_completion(code, &msg));
+    }
+
+    #[test]
+    fn pseudo_channel_error_preserves_cause_and_closes_stream() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        send_pseudo_exhaust_frame(&tx, Protocol::OpenAi, "m", CHANNEL_MESSAGE);
+        let frame = rx.try_recv().unwrap().unwrap();
+        let data = std::str::from_utf8(&frame).unwrap().trim().strip_prefix("data: ").unwrap();
+        let err: Value = serde_json::from_str(data).unwrap();
+        assert_eq!(err["error"]["code"], CHANNEL_CODE);
+        assert_eq!(err["error"]["message"], CHANNEL_MESSAGE);
+        assert_eq!(rx.try_recv().unwrap().unwrap(), "data: [DONE]\n\n");
+    }
+
+    #[test]
+    fn channel_rejection_is_not_account_failure() {
+        let body = r#"{"code":11128,"retry_policy":{"retry":false}}"#;
+        assert!(matches!(classify_wb_http_error(400, body), ErrKind::None));
+        assert!(!super::super::retry::channel_retry_allowed(400, body));
+        assert_eq!(fatal_http_message(400,body),CHANNEL_MESSAGE);
+        assert_ne!(fatal_http_message(400,"bad model"),CHANNEL_MESSAGE);
+        assert!(matches!(classify_wb_error(11128, "request illegal"), ErrKind::None));
+        assert!(matches!(classify_wb_error(400, "Illegal API invocation from an unapproved channel"), ErrKind::None));
+        assert!(matches!(classify_wb_error(11140, "account restricted"), ErrKind::Forbidden));
     }
 
     #[test]

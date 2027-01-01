@@ -82,26 +82,78 @@ pub fn wb_template_map_set(
 }
 
 fn template_map_get_at(data_dir: &std::path::Path, tier: Option<&str>) -> Result<Value, String> {
-    // SQLite 化（P2）：kv `wb_template_map`；buddy-ai 档独立键（issue #129）。
-    // 无自定义（KV 缺失或 templates 空 = load_templates 走纯默认）时回显内置
-    // 默认规则并标记 builtin:true——前端「指纹清洗」tab 以此展示生效中规则；
-    // 保存后成为自定义覆盖表（合并语义：默认表全量生效，自定义按 from 覆盖/
-    // 追加，to 空串 = 剥离、to null/缺省 = 停用该规则；与 merged_template_rules
-    // 口径一致）。内置默认表两档共享，自定义覆盖表按档位隔离
+    use crate::api_server::template_scope;
     let key = template_kv_key(tier)?;
-    let file: TemplateMapFile = crate::store::db(data_dir).kv_get(key);
-    if file.templates.is_empty() {
-        let templates: Vec<serde_json::Value> = crate::api_server::wb_payload::default_template_map()
-            .into_iter()
-            .map(|(from, to)| serde_json::json!({"from": from, "to": to}))
-            .collect();
-        return Ok(serde_json::json!({ "templates": templates, "updated_at": null, "builtin": true }));
-    }
-    let mut v = serde_json::to_value(&file).map_err(|e| format!("序列化审核模板映射失败: {e}"))?;
-    if let Some(obj) = v.as_object_mut() {
-        obj.insert("builtin".into(), serde_json::Value::Bool(false));
-    }
-    Ok(v)
+    let db = crate::store::db(data_dir);
+    let current = match db.kv_get_raw_checked(key)? {
+        Some(raw) => serde_json::from_str(&raw).map_err(|e| format!("读取规则失败：{e}"))?,
+        None => serde_json::json!({"templates":[]}),
+    };
+    let file: TemplateMapFile = serde_json::from_value(current.clone()).map_err(|e| e.to_string())?;
+    let templates = template_scope::visible_rules(&file, tier == Some("buddy-ai"));
+    let history: Vec<Value> = db.kv_get(&format!("{key}_history"));
+    let versions: Vec<_> = history.iter().map(|entry| serde_json::json!({
+        "id": entry["id"], "saved_at": entry["saved_at"],
+        "count": entry["map"]["templates"].as_array().map_or(0, Vec::len)
+    })).collect();
+    Ok(serde_json::json!({
+        "builtin":file.templates.is_empty(), "updated_at":file.updated_at,
+        "templates":templates, "stats":template_scope::stats(&templates),
+        "revision":current["revision"].as_str().unwrap_or("initial"), "history":versions,
+    }))
+}
+
+// Keep history off the gateway hot path. Check revision and save both rows atomically.
+fn save_version(data_dir: &std::path::Path, key: &str, map: &Value) -> Result<(), String> {
+    use rusqlite::{OptionalExtension, Transaction, TransactionBehavior};
+    use serde_json::json;
+    let history_key = format!("{key}_history");
+    crate::store::db(data_dir).with_conn(|conn| {
+        let tx = Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+        let get = |key: &str| tx.query_row("SELECT content FROM kv WHERE key=?1", [key],
+            |row| row.get::<_, String>(0)).optional();
+        let current: Value = match get(key)? {
+            Some(raw) => match serde_json::from_str(&raw) {
+                Ok(v) => v,
+                Err(_) => return Ok(Err("规则损坏，已取消写入".to_string())),
+            },
+            None => json!({"templates":[]}),
+        };
+        if let Some(rev) = map.get("revision").and_then(Value::as_str) {
+            if rev != current["revision"].as_str().unwrap_or("initial") {
+                return Ok(Err("规则已被其他管理员更新，请刷新后再保存".to_string()));
+            }
+        }
+        let mut history: Vec<Value> = match get(&history_key)? {
+            Some(v) => match serde_json::from_str(&v) {
+                Ok(v) => v,
+                Err(_) => return Ok(Err("规则历史损坏，已取消写入".to_string())),
+            },
+            None => vec![],
+        };
+        let mut next = if let Some(id) = map.get("restore_id").and_then(Value::as_str) {
+            let Some(entry) = history.iter().find(|v| v["id"] == id) else {
+                return Ok(Err("该版本已过期，请刷新".to_string()));
+            };
+            entry["map"].clone()
+        } else {
+            json!({"templates":map["templates"], "updated_at":map["updated_at"]})
+        };
+        let now = chrono::Utc::now().timestamp();
+        if next["updated_at"].is_null() || map.get("restore_id").is_some() {
+            next["updated_at"] = json!(now);
+        }
+        next["revision"] = json!(uuid::Uuid::new_v4().to_string());
+        history.insert(0, json!({"id":uuid::Uuid::new_v4().to_string(),"saved_at":now,"map":current}));
+        history.truncate(5);
+        for (name, data) in [(key, next), (history_key.as_str(), Value::Array(history))] {
+            tx.execute("INSERT INTO kv(key,content,updated_at) VALUES(?1,?2,datetime('now','localtime'))
+                ON CONFLICT(key) DO UPDATE SET content=excluded.content,updated_at=excluded.updated_at",
+                rusqlite::params![name, data.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(Ok(()))
+    })?
 }
 
 /// 结构校验：对齐 wb_route::load_templates 的读取形状（TemplateMapFile）——
@@ -123,6 +175,15 @@ fn template_map_set_at(
     let key = template_kv_key(tier)?;
     if !map.is_object() {
         return Err("审核模板映射必须是 JSON 对象（含 templates 数组）".into());
+    }
+    if map.get("restore_id").is_some() {
+        if !map["restore_id"].is_string() || !map["revision"].is_string() {
+            return Err("回滚需要版本 ID 和当前版本".to_string());
+        }
+        return save_version(data_dir, key, map);
+    }
+    if !map["templates"].is_array() {
+        return Err("请提交 templates 规则数组".to_string());
     }
     let file: TemplateMapFile = serde_json::from_value(map.clone())
         .map_err(|e| format!("审核模板映射格式不正确（templates[].from 必填，to 可为字符串/空串/null）: {e}"))?;
@@ -146,7 +207,14 @@ fn template_map_set_at(
     // 空规则防护（issue #240 落库层兜底，与前端「指纹清洗」tab 保存校验同口径）：
     // to 与 from 相同的规则命中后原样透传（清洗零效果），且合并语义下同名覆盖会
     // 让内置真实改写静默失效。to=null（停用）/空串（剥离）语义合法，不受影响
+    let mut seen = std::collections::HashSet::new();
     for r in &file.templates {
+        if r.from.trim().is_empty() || !seen.insert(r.from.trim()) {
+            return Err("规则原文为空或重复".to_string());
+        }
+        if tier == Some("buddy-ai") && r.platform != crate::api_server::template_scope::Platform::All {
+            return Err("国际档只适用于 Buddy 国际".to_string());
+        }
         if let Some(to) = &r.to {
             if to.trim() == r.from.trim() {
                 return Err(format!(
@@ -156,7 +224,7 @@ fn template_map_set_at(
             }
         }
     }
-    crate::store::db(data_dir).kv_set(key, map)
+    save_version(data_dir, key, map)
 }
 
 // ==================== 工具别名表（issue #150：kv `tool_alias_map`，单键不分档） ====================
@@ -288,7 +356,8 @@ mod tests {
         template_map_set_at(&dir, None, &json!({"templates": [{"from": "x", "to": "y"}]})).unwrap();
         let got2 = template_map_get_at(&dir, None).unwrap();
         assert_eq!(got2["builtin"], json!(false));
-        assert_eq!(got2["templates"].as_array().unwrap().len(), 1);
+        assert_eq!(got2["templates"].as_array().unwrap().len(), 2);
+        assert_eq!(got2["templates"][1]["platform"], "buddy");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -307,7 +376,7 @@ mod tests {
         let n = got["templates"].as_array().unwrap().len();
         assert_eq!(
             n,
-            crate::api_server::wb_payload::default_template_map().len(),
+            crate::api_server::wb_payload::default_template_map().len() + 1,
             "回显规则数应与内置默认一致"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -420,6 +489,38 @@ mod tests {
         // 未知档位拒绝（get/set 均报错，不得落库）
         assert!(template_map_set_at(&dir, Some("qoder"), &json!({})).is_err());
         assert!(template_map_get_at(&dir, Some("qoder")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn scoped_history_is_atomic_bounded_and_reversible() {
+        let dir = tmp_dir("scoped_history");
+        let get = || template_map_get_at(&dir, None).unwrap();
+        let set = |v: Value| template_map_set_at(&dir, None, &v);
+        let initial = get();
+        let rule = json!({"from":"abc","to":"xyz","platform":"trae","scope":"developer"});
+        let edit = json!({"templates":[rule], "revision":initial["revision"]});
+        set(edit.clone()).unwrap();
+        assert!(set(edit).is_err());
+        let first = get();
+        assert_eq!(first["templates"][0], rule);
+        assert_eq!(first["stats"][0]["count"], 0);
+        assert_eq!(first["history"].as_array().unwrap().len(), 1);
+        let restore = |v: &Value| json!({"restore_id":v["history"][0]["id"],"revision":v["revision"]});
+        set(restore(&first)).unwrap();
+        assert_eq!(get()["builtin"], true);
+        set(restore(&get())).unwrap();
+        assert_eq!(get()["templates"][0], rule);
+        for i in 0..6 {
+            set(json!({"templates":[{"from":i.to_string(),"to":"ok"}]})).unwrap();
+        }
+        assert_eq!(get()["history"].as_array().unwrap().len(), 5);
+        assert!(set(json!({"templates":[{"from":"x","scope":"unknown"}]})).is_err());
+        assert!(set(json!({"templates":[rule,rule]})).is_err());
+        assert!(set(json!({"templates":[{"from":"x","platform":"unknown"}]})).is_err());
+        let intl = template_map_get_at(&dir, Some("buddy-ai")).unwrap();
+        assert!(intl["history"].as_array().unwrap().is_empty());
+        assert!(intl["templates"].as_array().unwrap().iter().all(|r| r["platform"]=="all"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

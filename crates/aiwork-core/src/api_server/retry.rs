@@ -31,6 +31,19 @@ pub fn is_illegal_channel_error(body: &str) -> bool {
     body.contains("Illegal API invocation")
         || body.contains("unapproved channel")
         || contains_code_value(body, "11128")
+        || (body.contains("11128") && serde_json::from_str::<serde_json::Value>(body)
+            .is_ok_and(|v| v["code"] == "11128" || v["error"]["code"] == "11128"))
+}
+
+/// Explicit no-retry responses must not trigger another request or an account probe.
+pub(super) fn channel_no_retry(v: &serde_json::Value) -> bool {
+    ["/retry_policy/retry", "/error/retry_policy/retry"].iter()
+        .any(|path| v.pointer(path).and_then(serde_json::Value::as_bool) == Some(false))
+}
+
+pub(super) fn channel_retry_allowed(status: u16, body: &str) -> bool {
+    status == 400 && is_illegal_channel_error(body)
+        && serde_json::from_str(body).is_ok_and(|v| !channel_no_retry(&v))
 }
 
 /// 11140 账号级风控识别（issue #136 反馈）：上游判定「账号存在异常行为，
@@ -112,6 +125,9 @@ pub(crate) fn contains_code_value(body: &str, code: &str) -> bool {
 /// - `attempt`：同一账号已尝试次数（0 = 第一次失败后决策）
 /// - `retry_after`：上游 429 响应的 Retry-After 头（秒）
 pub fn retry_plan(status: u16, body: &str, attempt: u32, retry_after: Option<u64>) -> RetryAction {
+    if status == 400 && is_illegal_channel_error(body) {
+        return RetryAction::Fatal;
+    }
     // 400 + thinking.signature：固定 200ms 后重试一次（仅一次）
     if status == 400 && is_thinking_signature_error(body) {
         return if attempt == 0 {
@@ -358,6 +374,21 @@ mod tests {
         );
         // 非 400 状态码不受影响（500 本就 SwitchKey，此处仅为回归保护）
         assert_eq!(retry_plan(500, "insufficient credit", 0, None), RetryAction::SwitchKey);
+    }
+
+    #[test]
+    fn explicit_channel_denial_is_terminal() {
+        for body in [
+            r#"{"code":11128,"retry_policy":{"retry":false}}"#,
+            r#"{"error":{"code":"11128","retry_policy":{"retry":false}}}"#,
+            r#"{"code":11-128,"msg":"Illegal API invocation from an unapproved channel"}"#,
+        ] {
+            assert!(is_illegal_channel_error(body));
+            assert!(!channel_retry_allowed(400, body));
+            assert_eq!(retry_plan(400, body, 0, None), RetryAction::Fatal);
+        }
+        assert!(channel_retry_allowed(400, r#"{"code":11128,"retry_policy":{"retry":true}}"#));
+        assert!(!is_illegal_channel_error(r#"{"usage":{"total_tokens":"11128"}}"#));
     }
 
     #[test]
